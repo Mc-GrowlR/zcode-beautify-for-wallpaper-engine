@@ -13,6 +13,8 @@
     "zcode-beautify": {
       "command": "node",
       "args": [
+        "--max-semi-space-size=1",
+        "--optimize-for-size",
         "${CLAUDE_PLUGIN_ROOT}/dist/mcp/server.js"
       ],
       "env": {
