@@ -90,6 +90,9 @@ const child = spawn(
       ZCODE_BEAUTIFY_SKIP_LAUNCHERS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
+    // tsx re-spawns the real serve as a grandchild: on POSIX only its process
+    // group reaches it from here (taskkill /T does that job on Windows).
+    detached: process.platform !== "win32",
   },
 );
 let bootLog = "";
@@ -108,7 +111,7 @@ async function waitForHealth(ms = 30_000): Promise<boolean> {
   }
   return false;
 }
-const killServe = () => { try { process.platform === "win32" ? spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"]) : child.kill("SIGKILL"); } catch { /* already gone */ } };
+const killServe = () => { try { if (process.platform === "win32") { spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"]); } else { process.kill(-child.pid!, "SIGKILL"); } } catch { /* already gone */ } };
 
 if (await waitForHealth()) {
   const token = fs.readFileSync(path.join(tmp, "serve.token"), "utf8").trim();

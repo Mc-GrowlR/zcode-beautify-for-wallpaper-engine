@@ -9,6 +9,8 @@ const cases: Array<[string, string]> = [
   ["./test/fixtures/scene_dir", "scene"],
   ["./test/fixtures/scene.pkg", "scene"],
   ["./test/fixtures/video.mp4", "video"],
+  ["./test/fixtures/holiday.mov", "video"], // QuickTime container: extension wins without fs access
+  ["./test/fixtures/no-such-file.M4V", "video"],
   // edges
   ["./test/fixtures/SAMPLE_UPPER.JPG", "image"],
   ["./test/fixtures/no-such-file.png", "image"], // extension wins without fs access
