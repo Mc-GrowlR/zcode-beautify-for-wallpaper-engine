@@ -2898,7 +2898,16 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       stEl.id = MARKER + '-list-style';
       (document.head || document.documentElement).appendChild(stEl);
     }
-    var listCss = '[data-zb-paging] > button[data-task-list-show-more]{display:none!important}';
+    // Bars built without a native template (a list too short to ever mount
+    // 显示更多, or a rebuild after render-ahead retired it) hold plain
+    // <button>s that inherit the container's 16px — the native ghost button
+    // is 14px (--text-ui-base), so 显示更多/收起 used to grow next to the
+    // 12px count. It also carries ml-8.5 (34px), which lines the toolbar up
+    // with the row icons; without it the fallback sat flush against the
+    // sidebar edge. [data-zb-list-fallback] marks exactly those buttons.
+    var listCss = '[data-zb-paging] > button[data-task-list-show-more]{display:none!important}'
+      + '[data-zb-list-bar] > button[data-zb-list-fallback]{font-family:inherit;font-size:var(--text-ui-base,14px);font-weight:400;line-height:1.5;color:var(--color-foreground-subtlest,inherit);background:transparent;border:0;padding:0;margin:0 0 0 calc(var(--spacing,0.25rem) * 8.5);cursor:pointer}'
+      + '[data-zb-list-bar] > button[data-zb-list-fallback]:hover{color:var(--color-foreground,inherit)}';
     if (stEl.textContent !== listCss) stEl.textContent = listCss;
 
     // A container is the DEEPEST element whose relevant children are session
@@ -2958,6 +2967,7 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
         var tpl = native ? native.cloneNode(true) : null;
         if (tpl) tpl.removeAttribute('data-task-list-show-more');
         var more = tpl || document.createElement('button');
+        if (!tpl) more.setAttribute('data-zb-list-fallback', '1');
         more.type = 'button';
         more.textContent = native && native.textContent ? native.textContent : (zh ? '显示更多' : 'Show more');
         more.setAttribute('data-zb-list-more', '1');
@@ -2966,6 +2976,9 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           applyListContainer(container);
         });
         var less = (tpl ? tpl.cloneNode(true) : document.createElement('button'));
+        if (!tpl) less.setAttribute('data-zb-list-fallback', '1');
+        // tpl === more here, so the clone above also copied MORE's marker.
+        less.removeAttribute('data-zb-list-more');
         less.type = 'button';
         less.textContent = (zh ? '收起' : 'Show less');
         less.setAttribute('data-zb-list-less', '1');
@@ -3015,6 +3028,15 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           tot.style.fontSize = '12px';
           tot.style.whiteSpace = 'nowrap';
           tot.style.flexShrink = '0';
+        }
+      }
+      // A bar built by an older generation holds plain classless buttons and
+      // would keep inheriting the container's 16px until the page reloads —
+      // mark them so the stylesheet above restyles them in place.
+      var fbBtns = bar.querySelectorAll(':scope > button[data-zb-list-more],:scope > button[data-zb-list-less]');
+      for (var fb = 0; fb < fbBtns.length; fb++) {
+        if (!String(fbBtns[fb].className || '').trim() && fbBtns[fb].getAttribute('data-zb-list-fallback') !== '1') {
+          fbBtns[fb].setAttribute('data-zb-list-fallback', '1');
         }
       }
       var moreB = bar.querySelector('[data-zb-list-more]');
@@ -3269,7 +3291,7 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
  * css/chat/list keys are unchanged (older generations' registrations re-run
  * first and would otherwise mask the fix). Bump on any paging-code change.
  */
-export const LIST_PAGING_VER = 7;
+export const LIST_PAGING_VER = 9;
 
 export function buildResetScript(
   marker = "zcode-beautify",
