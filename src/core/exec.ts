@@ -11,3 +11,13 @@ const execRaw = promisify(execFile);
 
 export const execFileP = ((cmd: any, args: any, opts: any = {}) =>
   execRaw(cmd, args, { windowsHide: true, ...opts })) as unknown as typeof execRaw;
+
+/**
+ * Command that reveals `target` in the platform's file manager.
+ * Exported for tests.
+ */
+export function openFolderCommand(target: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  if (platform === "win32") return ["explorer", [target]];
+  if (platform === "darwin") return ["open", [target]];
+  return ["xdg-open", [target]];
+}

@@ -7215,6 +7215,9 @@ var require_dist = __commonJS({
 // dist/core/wallpaperType.js
 import fs from "node:fs";
 import path from "node:path";
+function hasVideoExtension(name) {
+  return VIDEO_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
 function detectWallpaperType(input2) {
   const ext = path.extname(input2).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext))
@@ -7286,7 +7289,7 @@ var init_wallpaperType = __esm({
   "dist/core/wallpaperType.js"() {
     "use strict";
     IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
-    VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm"]);
+    VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm", ".mov", ".m4v"]);
     SCENE_ENTRY_EXTENSIONS = /* @__PURE__ */ new Set([".pkg", ".json"]);
   }
 });
@@ -7406,14 +7409,22 @@ function isTargetId(v) {
 function fallbackCdpPorts(app = target()) {
   return app.id === "zcode" ? [9229] : [];
 }
-function executableCandidates(app = target()) {
-  if (process.platform === "win32") {
+function executableCandidates(app = target(), platform = process.platform) {
+  if (platform === "win32") {
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
-  if (process.platform === "darwin") {
-    return app.id === "workbuddy" ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"] : ["/Applications/ZCode.app/Contents/MacOS/ZCode"];
-  }
+  if (platform === "darwin")
+    return macCandidates(app);
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
+}
+function macCandidates(app) {
+  const executable = (bundle) => path2.join(bundle, "Contents", "MacOS", app.appName);
+  const override = process.env[app.macExeEnvVar];
+  return [
+    ...override ? [override.toLowerCase().endsWith(".app") ? executable(override) : override] : [],
+    executable(`/Applications/${app.appName}.app`),
+    executable(path2.join(os.homedir(), "Applications", `${app.appName}.app`))
+  ];
 }
 function findExecutable(app = target()) {
   return executableCandidates(app).find((p2) => {
@@ -7457,6 +7468,7 @@ var init_target = __esm({
       appName: "ZCode",
       exeName: "ZCode.exe",
       exeEnvVars: ["ZCODE_WINDOWS_APP_INSTALL_DIR"],
+      macExeEnvVar: "ZCODE_APP_PATH",
       tokens: "color",
       dataDirEnvVars: ["ZCODE_BEAUTIFY_DATA_DIR"],
       cdpPort: 9222,
@@ -7489,6 +7501,7 @@ var init_target = __esm({
       appName: "WorkBuddy",
       exeName: "WorkBuddy.exe",
       exeEnvVars: ["WORKBUDDY_EXE_PATH", "WORKBUDDY_WINDOWS_APP_INSTALL_DIR", "WORKBUDDY_APP_INSTALL_DIR"],
+      macExeEnvVar: "WORKBUDDY_APP_PATH",
       tokens: "wb",
       dataDirEnvVars: ["WORKBUDDY_BEAUTIFY_DATA_DIR"],
       cdpPort: 9333,
@@ -121568,7 +121581,7 @@ async function checkWallpaperEngine() {
 }
 async function checkFfmpeg() {
   const override = process.env.ZCODE_BEAUTIFY_FFMPEG;
-  const candidates = override ? [override, ...await whereExecutable("ffmpeg")] : await whereExecutable("ffmpeg");
+  const candidates = override ? [override, ...await ffmpegCandidates()] : await ffmpegCandidates();
   for (const candidate of candidates) {
     const exe = isFile(candidate) ? candidate : void 0;
     if (!exe)
@@ -121585,9 +121598,16 @@ async function checkFfmpeg() {
     }
     return { ok: true, path: exe, detail: `ffmpeg ${version2.raw}` };
   }
-  return { ok: false, detail: "ffmpeg not found on PATH" + (override ? ` (env override ${override} not usable)` : "") };
+  const extra = process.platform === "darwin" ? " or the Homebrew prefixes" : "";
+  return { ok: false, detail: "ffmpeg not found on PATH" + extra + (override ? ` (env override ${override} not usable)` : "") };
 }
-function getInstallGuide(missing) {
+function ffmpegSearchDirs(pathValue, platform = process.platform) {
+  const dirs = (pathValue ?? "").split(platform === "win32" ? ";" : ":").map((dir) => dir.trim()).filter(Boolean);
+  if (platform === "darwin")
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  return [...new Set(dirs)];
+}
+function getInstallGuide(missing, platform = process.platform) {
   const sections = [];
   if (missing.includes("we")) {
     sections.push([
@@ -121603,13 +121623,25 @@ function getInstallGuide(missing) {
     sections.push([
       "## ffmpeg \u672A\u68C0\u6D4B\u5230\uFF08\u9700\u8981 5.0 \u6216\u66F4\u9AD8\u7248\u672C\uFF09",
       "",
-      "\u4EFB\u9009\u4E00\u79CD\u65B9\u5F0F\u5B89\u88C5\uFF1A",
-      "",
-      "- winget\uFF1A`winget install Gyan.FFmpeg`\uFF08\u63A8\u8350\uFF0C\u81EA\u52A8\u52A0\u5165 PATH\uFF09",
-      "- \u624B\u52A8\uFF1A\u4ECE https://www.gyan.dev/ffmpeg/builds/ \u4E0B\u8F7D essentials \u7248\uFF0C",
-      "  \u89E3\u538B\u540E\u628A bin \u76EE\u5F55\u52A0\u5165 PATH\uFF0C\u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg.exe\u3002",
-      "",
-      "\u5B89\u88C5\u5B8C\u6210\u540E\u91CD\u542F\u7EC8\u7AEF\uFF08\u8BA9 PATH \u751F\u6548\uFF09\uFF0C\u518D\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ...platform === "win32" ? [
+        "\u4EFB\u9009\u4E00\u79CD\u65B9\u5F0F\u5B89\u88C5\uFF1A",
+        "",
+        "- winget\uFF1A`winget install Gyan.FFmpeg`\uFF08\u63A8\u8350\uFF0C\u81EA\u52A8\u52A0\u5165 PATH\uFF09",
+        "- \u624B\u52A8\uFF1A\u4ECE https://www.gyan.dev/ffmpeg/builds/ \u4E0B\u8F7D essentials \u7248\uFF0C",
+        "  \u89E3\u538B\u540E\u628A bin \u76EE\u5F55\u52A0\u5165 PATH\uFF0C\u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg.exe\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u91CD\u542F\u7EC8\u7AEF\uFF08\u8BA9 PATH \u751F\u6548\uFF09\uFF0C\u518D\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ] : platform === "darwin" ? [
+        "- `brew install ffmpeg`\uFF08Homebrew \u9ED8\u8BA4\u88C5\u5230 /opt/homebrew/bin \u6216 /usr/local/bin\uFF0C\u63D2\u4EF6\u4F1A\u81EA\u52A8\u5230\u8FD9\u4E24\u4E2A\u76EE\u5F55\u67E5\u627E\uFF09",
+        "- \u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg \u53EF\u6267\u884C\u6587\u4EF6\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ] : [
+        "- \u7528\u53D1\u884C\u7248\u7684\u5305\u7BA1\u7406\u5668\u5B89\u88C5\uFF08\u5982 `sudo apt install ffmpeg`\uFF09\uFF0C\u5E76\u786E\u4FDD ffmpeg \u5728 PATH \u91CC",
+        "- \u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg \u53EF\u6267\u884C\u6587\u4EF6\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ]
     ].join("\n"));
   }
   return sections.join("\n\n");
@@ -121701,6 +121733,11 @@ function driveRoots() {
   }
   driveRootsCache = roots;
   return roots;
+}
+async function ffmpegCandidates() {
+  if (process.platform === "win32")
+    return whereExecutable("ffmpeg");
+  return ffmpegSearchDirs(process.env.PATH).map((dir) => path8.join(dir, "ffmpeg"));
 }
 async function whereExecutable(name) {
   try {
@@ -122392,7 +122429,7 @@ function findVideoInDir(dir) {
     } catch {
       continue;
     }
-    const hit = entries.find((e2) => /\.(mp4|webm)$/i.test(e2));
+    const hit = entries.find((e2) => hasVideoExtension(e2));
     if (hit)
       return path12.join(base, hit);
   }
@@ -122428,7 +122465,7 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     if (type === "video" && fs11.statSync(pkgPath).isDirectory()) {
       const videoFile = findVideoInDir(pkgPath);
       if (!videoFile)
-        throw new SceneImportError(`No .mp4/.webm inside video wallpaper directory: ${pkgPath}`);
+        throw new SceneImportError(`No .mp4/.webm/.mov/.m4v inside video wallpaper directory: ${pkgPath}`);
       pkgPath = videoFile;
     } else if (type !== "video") {
       pkgPath = resolveSceneInput(pkgPath);
@@ -122842,7 +122879,8 @@ function findAppAsar(app = target()) {
     return path14.resolve(override);
   const exe = findExecutable(app);
   if (!exe) {
-    throw new Error(`${app.appName} executable not found; set ${app.exeEnvVars[0]} (or install the client) and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
+    const hint = process.platform === "darwin" ? `set ${app.macExeEnvVar} to ${app.appName}.app` : `set ${app.exeEnvVars[0]} (or install the client)`;
+    throw new Error(`${app.appName} executable not found; ${hint} and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
   }
   const exeDir = path14.dirname(exe);
   if (process.platform === "darwin" && app.id === "zcode") {

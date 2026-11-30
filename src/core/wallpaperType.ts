@@ -20,8 +20,13 @@ import path from "node:path";
 export type WallpaperType = "image" | "scene" | "video" | "web" | "unknown";
 
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
-const VIDEO_EXTENSIONS = new Set([".mp4", ".webm"]);
+const VIDEO_EXTENSIONS = new Set([".mp4", ".webm", ".mov", ".m4v"]);
 const SCENE_ENTRY_EXTENSIONS = new Set([".pkg", ".json"]);
+
+/** True when `name` carries a video extension. */
+export function hasVideoExtension(name: string): boolean {
+  return VIDEO_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
 
 /** Detects what kind of wallpaper `input` is; never throws. */
 export function detectWallpaperType(input: string): WallpaperType {

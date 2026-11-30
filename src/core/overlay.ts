@@ -80,8 +80,11 @@ export function findAppAsar(app = target()): string {
   if (override) return path.resolve(override);
   const exe = findExecutable(app);
   if (!exe) {
+    const hint = process.platform === "darwin"
+      ? `set ${app.macExeEnvVar} to ${app.appName}.app`
+      : `set ${app.exeEnvVars[0]} (or install the client)`;
     throw new Error(
-      `${app.appName} executable not found; set ${app.exeEnvVars[0]} (or install the client) and retry — ` +
+      `${app.appName} executable not found; ${hint} and retry — ` +
         `the overlay patches <install dir>/resources/app.asar`
     );
   }

@@ -30,6 +30,8 @@ export interface AppTarget {
   exeName: string;
   /** Env vars that may hold an install dir or a full executable path. */
   exeEnvVars: string[];
+  /** macOS counterpart: a .app bundle or the executable inside it. */
+  macExeEnvVar: string;
   /** Where the theme/CSS variable family lives. */
   tokens: "color" | "wb";
   /** Data dir for config/wallpapers; env override comes first. */
@@ -203,6 +205,7 @@ const ZCODE: AppTarget = {
   appName: "ZCode",
   exeName: "ZCode.exe",
   exeEnvVars: ["ZCODE_WINDOWS_APP_INSTALL_DIR"],
+  macExeEnvVar: "ZCODE_APP_PATH",
   tokens: "color",
   dataDirEnvVars: ["ZCODE_BEAUTIFY_DATA_DIR"],
   cdpPort: 9222,
@@ -236,6 +239,7 @@ const WORKBUDDY: AppTarget = {
   appName: "WorkBuddy",
   exeName: "WorkBuddy.exe",
   exeEnvVars: ["WORKBUDDY_EXE_PATH", "WORKBUDDY_WINDOWS_APP_INSTALL_DIR", "WORKBUDDY_APP_INSTALL_DIR"],
+  macExeEnvVar: "WORKBUDDY_APP_PATH",
   tokens: "wb",
   dataDirEnvVars: ["WORKBUDDY_BEAUTIFY_DATA_DIR"],
   cdpPort: 9333,
@@ -287,16 +291,26 @@ export function fallbackCdpPorts(app: AppTarget = target()): number[] {
 }
 
 /** Executable candidates for a target, most specific first. */
-export function executableCandidates(app: AppTarget = target()): string[] {
-  if (process.platform === "win32") {
+export function executableCandidates(app: AppTarget = target(), platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "win32") {
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
-  if (process.platform === "darwin") {
-    return app.id === "workbuddy"
-      ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"]
-      : ["/Applications/ZCode.app/Contents/MacOS/ZCode"];
-  }
+  if (platform === "darwin") return macCandidates(app);
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
+}
+
+/**
+ * macOS: the env override (a .app bundle or the executable inside it), then
+ * the system-wide and the per-user Applications folder.
+ */
+function macCandidates(app: AppTarget): string[] {
+  const executable = (bundle: string) => path.join(bundle, "Contents", "MacOS", app.appName);
+  const override = process.env[app.macExeEnvVar];
+  return [
+    ...(override ? [override.toLowerCase().endsWith(".app") ? executable(override) : override] : []),
+    executable(`/Applications/${app.appName}.app`),
+    executable(path.join(os.homedir(), "Applications", `${app.appName}.app`)),
+  ];
 }
 
 export function findExecutable(app: AppTarget = target()): string | undefined {

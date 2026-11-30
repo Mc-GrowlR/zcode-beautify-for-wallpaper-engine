@@ -11,7 +11,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { detectWallpaperType } from "./wallpaperType.js";
+import { detectWallpaperType, hasVideoExtension } from "./wallpaperType.js";
 import { execFileP } from "./exec.js";
 import { checkWallpaperEngine, checkFfmpeg } from "./dependencyCheck.js";
 import { openSceneWindow, closeSceneWindow, windowIsBlack, SceneWindowBlackError } from "./weLauncher.js";
@@ -53,7 +53,7 @@ export class MissingDependencyError extends Error {
 
 export class SceneImportError extends Error {}
 
-/** First .mp4/.webm in the directory root, then its files/ subfolder. */
+/** First video file in the directory root, then its files/ subfolder. */
 function findVideoInDir(dir: string): string | undefined {
   for (const subdir of ["", "files"]) {
     const base = path.join(dir, subdir);
@@ -63,7 +63,7 @@ function findVideoInDir(dir: string): string | undefined {
     } catch {
       continue;
     }
-    const hit = entries.find((e) => /\.(mp4|webm)$/i.test(e));
+    const hit = entries.find((e) => hasVideoExtension(e));
     if (hit) return path.join(base, hit);
   }
   return undefined;
@@ -122,7 +122,7 @@ export async function importScene(
   try {
     if (type === "video" && fs.statSync(pkgPath).isDirectory()) {
       const videoFile = findVideoInDir(pkgPath);
-      if (!videoFile) throw new SceneImportError(`No .mp4/.webm inside video wallpaper directory: ${pkgPath}`);
+      if (!videoFile) throw new SceneImportError(`No .mp4/.webm/.mov/.m4v inside video wallpaper directory: ${pkgPath}`);
       pkgPath = videoFile;
     } else if (type !== "video") {
       pkgPath = resolveSceneInput(pkgPath);

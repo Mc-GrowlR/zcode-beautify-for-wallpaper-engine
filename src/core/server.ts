@@ -38,7 +38,7 @@ import { sendMediaFile } from "./media.js";
 import { importScene, MissingDependencyError, type SceneImportResult } from "./scenePipeline.js";
 import { listWeWallpapers, resolveWePreview, weDirForPath, weTitleForPath } from "./weLibrary.js";
 import { getInstallGuide, checkFfmpeg } from "./dependencyCheck.js";
-import { execFileP } from "./exec.js";
+import { execFileP, openFolderCommand } from "./exec.js";
 import { scenesCacheRoot } from "./cacheManager.js";
 import { readGoalSessions, readSessionPreview, sessionDbPath } from "./sessionStore.js";
 import type { RepairReport } from "./launchers.js";
@@ -2101,7 +2101,7 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         return;
       }
 
-      // --- open library folders in Explorer (F6) ----------------------------
+      // --- open library folders in the file manager (F6) ---------------------
       if (req.method === "POST" && url.pathname === "/api/open-folder") {
         const body = JSON.parse(await readBody(req));
         const target =
@@ -2109,7 +2109,11 @@ export async function startServe(opts: ServeOptions): Promise<void> {
           : body?.target === "thumbs" ? thumbDir()
           : dataDir();
         fs.mkdirSync(target, { recursive: true });
-        spawn("explorer", [target], { detached: true, stdio: "ignore" }).unref();
+        const opener = spawn(...openFolderCommand(target), { detached: true, stdio: "ignore" });
+        // A missing opener emits 'error' asynchronously — unlistened (the old
+        // bare `explorer` off Windows), that exception takes serve down.
+        opener.on("error", () => undefined);
+        opener.unref();
         sendJson(res, 200, { ok: true, path: target });
         return;
       }
@@ -2860,8 +2864,8 @@ Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Title = '选择动态壁纸 (可多选:场景 .pkg / 视频 .mp4,或壁纸目录内任意文件)'
-$d.Filter = '动态壁纸 (*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm)|*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm|所有文件 (*.*)|*.*'
+$d.Title = '选择动态壁纸 (可多选:场景 .pkg / 视频 .mp4 .mov .m4v,或壁纸目录内任意文件)'
+$d.Filter = '动态壁纸 (*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm;*.mov;*.m4v)|*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm;*.mov;*.m4v|所有文件 (*.*)|*.*'
 $d.Multiselect = $true
 if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }`;
   try {
