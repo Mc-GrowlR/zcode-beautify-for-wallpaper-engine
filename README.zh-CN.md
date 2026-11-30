@@ -14,7 +14,7 @@
 
 ### 壁纸与配色
 
-- **动态壁纸**——导入 Wallpaper Engine **场景**（`.pkg` 或工坊目录）或普通**视频**（`.mp4`/`.webm`）：场景在专属 WE 窗口中渲染，经 Desktop Duplication 捕获后处理成完美无缝循环（首帧 == 末帧）；长视频自动截取中段。循环以内容寻址缓存（LRU）并通过本地 HTTP 流式注入渲染器——只有动画，没有交互和声音。
+- **动态壁纸**——导入 Wallpaper Engine **场景**（`.pkg` 或工坊目录）或普通**视频**（`.mp4`/`.webm`/`.mov`/`.m4v`）：场景在专属 WE 窗口中渲染，经 Desktop Duplication 捕获后处理成完美无缝循环（首帧 == 末帧）；长视频自动截取中段。循环以内容寻址缓存（LRU）并通过本地 HTTP 流式注入渲染器——只有动画，没有交互和声音。
 - **Wallpaper Engine 壁纸库浏览器**——在面板内直接浏览本机 WE 壁纸（Steam 创意工坊订阅 + 自建项目，支持多 Steam 库扫描）：类型 / 文件夹两种视图、搜索、多选批量导入（带进度）、悬停预览（视频壁纸播放自己的源片，场景按需真渲染预览）、已导入角标、显示 WE 真实标题。
 - **定时播放（轮播）**——多个命名播放方案，每个方案独立的顺序模式（**顺序 / 随机不连播同张 / 每日定点**）、切换特效（fade / slide / zoom / blur / none）与可选时段（支持跨夜）。serve 重启后自动续播并从上次位置继续；手动切换壁纸时自动暂停。
 - **静态壁纸**——任意本地图片作为固定背景层铺在 UI 之下，三种取景模式：`cover`（填满裁剪）、`contain`（完整显示，背后是同图模糊放大底）、`smart`（本地 AI 式分析画面主体，自动选择最佳取景与焦点位置）。图片切换可选 Ken Burns 缓动。
@@ -80,7 +80,8 @@ WorkBuddy 与 ZCode 同为 Electron 客户端，但配色体系不同：它由�
 
 - Node.js ≥ 20，已加入 PATH。
 - **ZCode 或 WorkBuddy** 桌面客户端（Windows / macOS / Linux）。用 `--target workbuddy` 切换到 WorkBuddy；不传时默认 ZCode。
-- 动态壁纸（可选）：**Wallpaper Engine**（Steam）与 **ffmpeg ≥ 5.0**（PATH）——两者均自动检测，缺失时面板会给出安装引导。捕获依赖 Desktop Duplication API，动态导入仅限 **Windows**；静态图片壁纸全平台可用。
+- 动态壁纸（可选）：**Wallpaper Engine**（Steam）与 **ffmpeg ≥ 5.0**——两者均自动检测，缺失时面板会给出安装引导。捕获依赖 Desktop Duplication API，场景导入仅限 **Windows**；普通视频只需 ffmpeg，静态图片壁纸全平台可用。
+- **macOS / Linux 说明**：ffmpeg 在 `PATH` 中查找，macOS 上额外查找 `/opt/homebrew/bin` 与 `/usr/local/bin`（从 Dock 启动的应用不继承终端的 PATH）；`ZCODE_BEAUTIFY_FFMPEG` 可直接指定。客户端在 `/Applications` 与 `~/Applications` 中查找，装在别处时用 `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH` 指向其 `.app`。
 
 ## 两种包，都可以直接把链接扔给 AI 安装
 
@@ -288,7 +289,7 @@ npm run bundle   # 预构建单文件产物（仓库随附）
 - `launch` 需要重启一次 ZCode。若 `serve`/`watch` 未运行，每次 ZCode 重启主题都会丢失（CDP 会话随连接关闭）。无需手动修改：实验模式开启时，插件会自动为所有 ZCode 启动项（快捷方式、协议处理器、右键菜单）补上 ` --remote-debugging-port=9222`，只要 `serve` 在运行，重启也会自动恢复。请用 `serve --detach` 启动：前台 `serve` 会随启动它的终端（或智能体会话）一起退出，面板随即显示离线。
 - 聊天区样式的选择器（`[data-v4-user-input-bubble]`、`conversation:max-w-*` 容器查询）绑定 ZCode 当前 DOM 结构；ZCode 改版后可能需要更新选择器。
 - 控制 API 仅绑定 `127.0.0.1`，并使用每次启动随机生成的 token 鉴权；媒体 URL 以查询参数携带 token。CDP 端口本身无鉴权 —— 见上节 opt-in 说明。
-- 动态导入（场景捕获）仅限 Windows（Desktop Duplication API）；其余功能跨平台。
+- 动态导入（场景捕获）仅限 Windows（Desktop Duplication API）；其余功能跨平台。`repair-launchers` 与面板的原生 📁 文件选择框同样仅限 Windows——macOS / Linux 上请把路径粘贴到导入框。
 
 ## 许可证
 

@@ -14,7 +14,7 @@ Beautify the **ZCode desktop client**: use any image — or any **video / Wallpa
 
 ### Wallpapers & theming
 
-- **Dynamic wallpapers** — import a Wallpaper Engine **scene** (`.pkg` or workshop directory) or a plain **video** (`.mp4`/`.webm`): scenes are rendered in a dedicated Wallpaper Engine window, captured through Desktop Duplication and processed into a perfectly seamless loop (first frame == last frame); long videos are trimmed to a middle segment. Loops are cached content-addressed (LRU) and streamed to the renderer over HTTP — motion with no interaction and no sound.
+- **Dynamic wallpapers** — import a Wallpaper Engine **scene** (`.pkg` or workshop directory) or a plain **video** (`.mp4`/`.webm`/`.mov`/`.m4v`): scenes are rendered in a dedicated Wallpaper Engine window, captured through Desktop Duplication and processed into a perfectly seamless loop (first frame == last frame); long videos are trimmed to a middle segment. Loops are cached content-addressed (LRU) and streamed to the renderer over HTTP — motion with no interaction and no sound.
 - **Wallpaper Engine library browser** — browse your local WE wallpapers (Steam workshop subscriptions + your own projects, across multiple Steam libraries) right inside the panel: type or folder views, search, multi-select batch import with progress, hover previews (video wallpapers play their own clip; scenes get a real rendered preview), imported badges, and real WE titles.
 - **Scheduled rotation** — multiple named playlists, each with its own order mode (**sequential / shuffle without repeating the same item twice / daily at a fixed time**), a transition effect (fade / slide / zoom / blur / none), and an optional time window (overnight windows supported). Rotation survives serve restarts and resumes from where it stopped; switching wallpapers manually auto-pauses it.
 - **Static wallpapers** — any local image becomes a fixed background layer behind the UI, with three framing modes: `cover` (fill and crop), `contain` (letterboxed over a blurred backdrop of the same picture), and `smart` — a local AI-style analysis that finds the salient subject and picks the best framing and focus point automatically. Optional Ken Burns easing for image changes.
@@ -62,7 +62,8 @@ WorkBuddy paints a few shell containers with literal colors the `--wb-*` tokens 
 
 - Node.js ≥ 20 available on your PATH.
 - **ZCode** or **WorkBuddy** desktop client (Windows / macOS / Linux). Pass `--target workbuddy` to switch; ZCode is the default.
-- For dynamic wallpapers (optional): **Wallpaper Engine** (Steam) and **ffmpeg ≥ 5.0** on PATH — both are auto-detected, and the panel shows install guidance when missing. Capture uses the Desktop Duplication API, so dynamic import is **Windows-only**; static image wallpapers work everywhere.
+- For dynamic wallpapers (optional): **Wallpaper Engine** (Steam) and **ffmpeg ≥ 5.0** — both are auto-detected, and the panel shows install guidance when missing. Scene capture uses the Desktop Duplication API, so scene import is **Windows-only**; plain videos need only ffmpeg, and static image wallpapers work everywhere.
+- **macOS / Linux notes:** ffmpeg is looked up on `PATH` and, on macOS, additionally in `/opt/homebrew/bin` and `/usr/local/bin` (apps launched from the Dock do not inherit the shell's PATH); `ZCODE_BEAUTIFY_FFMPEG` overrides the lookup. The client is looked up in `/Applications` and `~/Applications` — `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH` point at its `.app` bundle when installed elsewhere.
 
 ## Two packages, both installable by handing an AI the link
 
@@ -260,7 +261,7 @@ The injection mechanism is **experimental** and **off by default** (since 0.6.0)
 - `launch` restarts ZCode once. Without `serve`/`watch` running, the theme is lost on every ZCode restart (CDP sessions are scoped to the connection). No manual edits needed: while the experimental mode is enabled, the MCP server keeps every ZCode launch entry (shortcuts, protocol handler, context-menu verbs) carrying ` --remote-debugging-port=9222` automatically, so the theme survives every restart as long as `serve` runs. Start it with `serve --detach`: a foreground `serve` dies with the terminal (or agent session) that spawned it, and the panel then reports itself offline.
 - Chat restyling hooks (`[data-v4-user-input-bubble]`, `conversation:max-w-*` container queries) are tied to ZCode's current DOM; a ZCode redesign may need selector updates.
 - The control API binds to `127.0.0.1` only and authenticates with a per-launch random token; media URLs carry the token as a query parameter. The CDP port itself is unauthenticated — see the opt-in section above.
-- Dynamic import (scene capture) is Windows-only (Desktop Duplication API); everything else is cross-platform.
+- Dynamic import (scene capture) is Windows-only (Desktop Duplication API); everything else is cross-platform. So are `repair-launchers` and the panel's native 📁 file picker — on macOS / Linux paste a path into the import field instead.
 
 ## License
 

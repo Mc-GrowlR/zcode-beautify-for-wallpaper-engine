@@ -30,6 +30,13 @@
 > 6.4.0：启动 overlay——`/install-overlay` / `/uninstall-overlay`。把一行 loader 写入 ZCode 的 app.asar 主入口：启动时强制打开 CDP 端口并拉起 serve，不再依赖插件管理器设置或快捷方式参数；ZCode 更新覆盖 app.asar 后会自动补丁（首次需显式安装）。
 > 6.4.1：标题引用支持被 ZCode 截断的链接——首条消息生成的标题在 60 字符处硬截断（含省略号），`[$技能](C:\...\SKILL.md)` 可能丢掉右括号而继续露出 Markdown；现在末尾的截断链接仍按同款语法渲染成技能/文件胶囊，悬停显示还原转义后的部分路径并补 `…`，`...` 省略号保留在标题里；关闭开关仍逐字恢复原文。同时并入 ZCode 4.0 对话列宽拖曳修复（三处 `data-v4-*` 列、624 断点、grip 聚焦 pane、pct 持久化）。
 > 6.2.0：气泡工坊（Bubble Studio）——ZCode 3.16+ 的 MCP Apps 交互页：改气泡样式后对话内直接展开画廊，预览/试穿/微调/保存配方；侧栏常驻入口 + 三个新 MCP 工具。会话概览悬停卡——鼠标停在侧边栏会话行约 0.3 秒即弹出该会话的全部提问列表（按用户参考图样式：无头部纯列表、右对齐、行尾短横线、最新一条白色加粗），开启期间替换官方的工作区悬停卡。
+> 未发布：macOS 兼容修复——ffmpeg 改为扫描 PATH + Homebrew 目录；「打开目录」按平台调用并补上 error 监听；客户端路径支持 `ZCODE_APP_PATH` 与 `~/Applications`；视频壁纸支持 `.mov` / `.m4v`；测试清理跨平台。
+
+## 未发布 — macOS 兼容修复
+
+- **问题（macOS 实测）**：README 标称支持 macOS，但有几处实际不可用——ffmpeg 只用 Windows 的 `where` 查找，装了也永远报「未检测到」，视频壁纸无法导入；面板「打开目录」写死 `explorer`，在 macOS 上 `spawn` 失败后抛出未处理的 `error` 事件，直接让 serve 退出；ZCode 装在 `~/Applications` 或自定义位置时 `launch` 找不到，报错却让用户设置 Windows 的 `ZCODE_WINDOWS_APP_INSTALL_DIR`；QuickTime 视频（iPhone 录像的 `.mov` / `.m4v`）被判为未知类型拒收。
+- **修复**：非 Windows 平台直接扫描 `PATH` 查找 ffmpeg，macOS 额外探测 `/opt/homebrew/bin` 与 `/usr/local/bin`（从 Dock 启动的应用不继承终端 PATH），安装指引按平台给出 `brew install ffmpeg`；「打开目录」按平台调用 `explorer` / `open` / `xdg-open` 并监听 `error`；macOS 上新增 `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH`（指向 `.app` 或其内部可执行文件），并补查 `~/Applications`，找不到时的报错改为提示对应平台的变量名；视频壁纸新增 `.mov` / `.m4v`；`launch` 启动客户端前剔除环境里的 `ELECTRON_RUN_AS_NODE`（CLI 以 Electron 内置 Node 运行时会继承该变量，客户端会被当成纯 Node 进程启动）。Windows 分支的行为与文案逐字不变。
+- **测试**：新增 `test/t39-platform-compat.ts`（注入平台参数覆盖打开目录命令、ffmpeg 查找目录、按平台的安装指引、macOS 客户端候选路径、启动环境、视频扩展名），串入 `npm test`；`t1` 增加 `.mov` / `.m4v` 用例；`t13` / `t20` / `t35` 的进程清理改为跨平台——Windows 仍用 `taskkill /T /F`，其它平台按进程组结束，修复每跑一轮 `npm test` 遗留 serve 进程的问题。macOS 上 `npm test` 全部通过；Windows 分支未在 macOS 上运行，只做了逐行核对。
 
 ## 6.4.1 — 标题引用截断修复 + ZCode 4.0 对话列宽拖曳修复
 
