@@ -80,6 +80,924 @@ var init_bubbleRecipes = __esm({
   }
 });
 
+// dist/core/prism.js
+function pickEnum(raw, allowed, fallback) {
+  return typeof raw === "string" && allowed.includes(raw) ? raw : fallback;
+}
+function cleanCustomFont(raw) {
+  if (typeof raw !== "string")
+    return "";
+  return raw.replace(/[\0\r\n]/g, "").slice(0, 160);
+}
+function sanitizeFontFamilyList(raw) {
+  if (typeof raw !== "string")
+    return "";
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const segment of raw.slice(0, 160).split(",")) {
+    if (!segment.trim())
+      continue;
+    if (/[;{}()\\<>`$\r\n\0\x01-\x1f\x7f]|url\s*\(|expression\s*\(|@import|@charset|@font-face|@media|@layer|javascript:|data:/i.test(segment))
+      continue;
+    let name = segment.trim();
+    while (name.length >= 2 && (name[0] === '"' && name[name.length - 1] === '"' || name[0] === "'" && name[name.length - 1] === "'")) {
+      name = name.slice(1, -1).trim();
+    }
+    if (/['"]/.test(name))
+      continue;
+    name = name.replace(/\s+/g, " ");
+    if (!name || name.length > 64 || !/^[\p{L}\p{N} ._-]+$/u.test(name))
+      continue;
+    if (/^(inherit|initial|unset|revert|revert-layer|default|none|auto)$/i.test(name))
+      continue;
+    const key = name.toLowerCase();
+    if (seen.has(key))
+      continue;
+    seen.add(key);
+    out.push(`"${name}"`);
+    if (out.length >= 8)
+      break;
+  }
+  return out.join(", ");
+}
+function normalizePrism(raw) {
+  const r2 = raw && typeof raw === "object" ? raw : {};
+  const enabled = r2.enabled === true;
+  let palette2 = pickEnum(r2.palette, PALETTES, DEFAULT_PRISM.palette);
+  if (r2.palette === "claude")
+    palette2 = "warm";
+  if (r2.palette === "host")
+    palette2 = "obsidian";
+  const ambientNum = typeof r2.ambientIntensity === "number" && Number.isFinite(r2.ambientIntensity) ? r2.ambientIntensity : typeof r2.ambientIntensity === "string" ? Number(r2.ambientIntensity) : DEFAULT_PRISM.ambientIntensity;
+  let ambient = 100;
+  let best = Infinity;
+  for (const step of AMBIENT_STEPS) {
+    const d = Math.abs(step - ambientNum);
+    if (d < best) {
+      best = d;
+      ambient = step;
+    }
+  }
+  return {
+    enabled,
+    palette: palette2,
+    accentTone: pickEnum(r2.accentTone, ACCENT_TONES, DEFAULT_PRISM.accentTone),
+    cornerStyle: pickEnum(r2.cornerStyle, CORNER_STYLES, DEFAULT_PRISM.cornerStyle),
+    chatFont: pickEnum(r2.chatFont, CHAT_FONTS, DEFAULT_PRISM.chatFont),
+    chatFontCustom: cleanCustomFont(r2.chatFontCustom),
+    codeFont: pickEnum(r2.codeFont, CODE_FONTS, DEFAULT_PRISM.codeFont),
+    codeFontCustom: cleanCustomFont(r2.codeFontCustom),
+    codeLigatures: r2.codeLigatures === true,
+    ambientIntensity: ambient,
+    darkAuraStyle: pickEnum(r2.darkAuraStyle, AURA_STYLES, DEFAULT_PRISM.darkAuraStyle),
+    darkAura: pickEnum(r2.darkAura, AURAS, DEFAULT_PRISM.darkAura),
+    motionLevel: pickEnum(r2.motionLevel, MOTION_LEVELS, DEFAULT_PRISM.motionLevel),
+    homeGlow: r2.homeGlow !== false,
+    homeRipple: r2.homeRipple !== false,
+    convRipple: pickEnum(r2.convRipple, CONV_RIPPLES, DEFAULT_PRISM.convRipple),
+    smoothCaret: r2.smoothCaret !== false,
+    sidebarCompact: r2.sidebarCompact === true,
+    ignoreReducedMotion: r2.ignoreReducedMotion === true
+  };
+}
+function resolvePrismPair(palette2) {
+  switch (palette2) {
+    case "warm":
+      return { light: "alabaster", dark: "warm" };
+    case "crystal":
+      return { light: "crystal", dark: "obsidian" };
+    case "alabaster":
+      return { light: "alabaster", dark: "warm" };
+    case "obsidian":
+    default:
+      return { light: "crystal", dark: "obsidian" };
+  }
+}
+function hexToRgb(hex) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m)
+    return null;
+  let h = m[1];
+  if (h.length === 3)
+    h = h.split("").map((c3) => c3 + c3).join("");
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function rgba(hex, alpha) {
+  const rgb = hexToRgb(hex);
+  if (!rgb)
+    return hex;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+}
+function luminance(hex) {
+  const rgb = hexToRgb(hex);
+  if (!rgb)
+    return 0;
+  const f2 = (v) => {
+    const c3 = v / 255;
+    return c3 <= 0.04045 ? c3 / 12.92 : Math.pow((c3 + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * f2(rgb[0]) + 0.7152 * f2(rgb[1]) + 0.0722 * f2(rgb[2]);
+}
+function onColor(hex) {
+  return luminance(hex) > 0.42 ? "#0B0B0E" : "#FFFFFF";
+}
+function buildPrismCss(prism, opts) {
+  const p2 = normalizePrism(prism);
+  const pair = resolvePrismPair(p2.palette);
+  const wall = opts.wallpaperActive;
+  const light = specRows(SPECS[pair.light], p2, "light", wall, opts.dim ?? 0);
+  const dark = specRows(SPECS[pair.dark], p2, "dark", wall, opts.dim ?? 0);
+  const radius = CORNER_RADII[p2.cornerStyle];
+  const radiusRows = [
+    `--radius-xs:${radius.xs};--radius-sm:${radius.sm};--radius-md:${radius.md};--radius-lg:${radius.lg};`,
+    `--radius-xl:${radius.xl};--radius-2xl:${radius.xxl};--radius-3xl:${radius.xxxl};`,
+    `--zb-prism-radius-chip:${radius.chip};`
+  ].join("");
+  const lightSel = "html:not(.dark):not(.theme-zai-dark)";
+  const darkSel = "html.dark,html.theme-zai-dark";
+  const css = [
+    `${lightSel}{${light.join("")}${radiusRows}}`,
+    `${darkSel}{${dark.join("")}${radiusRows}}`
+  ];
+  const chatStack = resolveChatStack(p2);
+  const codeStack = resolveCodeStack(p2);
+  if (codeStack)
+    css.push(`html[data-zb-prism="1"]{--font-mono:${codeStack};--editor-font-family:${codeStack};}`);
+  if (chatStack) {
+    const SCOPE = 'html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column],[data-v4-composer-dock-content],[data-session-id="draft"])';
+    css.push(`${SCOPE}{--font-sans:${chatStack};}`, `${SCOPE} :is(p,li,blockquote,h1,h2,h3,h4,h5,h6,td,th,dt,dd){font-family:${chatStack} !important;}`, `html[data-zb-prism="1"] [data-composer-layout] :is([contenteditable="true"],textarea){font-family:${chatStack} !important;}`, `${SCOPE} :is(code,pre,kbd,samp,[class*="font-mono"]){font-family:var(--font-mono) !important;}`);
+  }
+  css.push(`html[data-zb-prism="1"] :is(pre,code,kbd,samp){font-variant-ligatures:${p2.codeLigatures ? "contextual common-ligatures" : "none"};font-feature-settings:${p2.codeLigatures ? "'liga' 1,'calt' 1" : "'liga' 0,'calt' 0"};}`);
+  css.push(prismComponentCss(p2, wall));
+  return css.join("\n");
+}
+function resolveChatStack(p2) {
+  if (p2.chatFont === "default")
+    return "";
+  if (p2.chatFont === "custom") {
+    const custom17 = sanitizeFontFamilyList(p2.chatFontCustom);
+    return custom17 ? `${custom17}, ${CHAT_FALLBACK}` : "";
+  }
+  return CHAT_FONT_STACKS[p2.chatFont] ?? "";
+}
+function resolveCodeStack(p2) {
+  if (p2.codeFont === "default")
+    return p2.codeLigatures ? CODE_STACK_DEFAULT : "";
+  if (p2.codeFont === "custom") {
+    const custom17 = sanitizeFontFamilyList(p2.codeFontCustom);
+    return custom17 ? `${custom17}, ${CODE_FALLBACK}` : "";
+  }
+  return CODE_STACKS[p2.codeFont] ?? "";
+}
+function specRows(spec, p2, mode, wall, dim) {
+  const accent = p2.accentTone === "follow" ? null : ACCENTS[p2.accentTone];
+  const primary = accent ? accent[mode] : `var(--zb-prism-accent,${spec.primary})`;
+  const primaryFg = accent ? onColor(accent[mode]) : `var(--zb-prism-on-accent,${onColor(spec.primary)})`;
+  const link = accent ? accent[mode] : `var(--zb-prism-accent,${spec.link})`;
+  const surf = (hex, alpha) => wall ? rgba(hex, alpha) : hex;
+  const accentSoft = "color-mix(in srgb, var(--color-primary) 14%, transparent)";
+  const accentWash = "color-mix(in srgb, var(--color-primary) 8%, transparent)";
+  const specular = mode === "dark" ? spec.specular : spec.specular;
+  return [
+    `--color-background:${wall ? "transparent" : spec.canvas};`,
+    `--color-background-alt:${surf(spec.canvas, 0.66)};`,
+    `--color-background-win-alt:${surf(spec.sidebar, 0.72)};`,
+    `--color-header:${surf(spec.sidebar, 0.74)};`,
+    `--color-panel:${surf(spec.sidebar, 0.72)};`,
+    `--color-sidebar:${surf(spec.sidebar, 0.7)};`,
+    `--color-surface:${surf(spec.card, 0.62)};`,
+    `--color-surface-hover:${surf(spec.card, 0.72)};`,
+    `--color-hover:${surf(spec.card, 0.72)};`,
+    `--color-selected:${accentSoft};`,
+    `--color-card:${surf(spec.card, 0.7)};`,
+    `--color-card-selected:${surf(spec.cardSelected, 0.8)};`,
+    `--color-card-border:${spec.cardBorder};`,
+    `--color-popover:${surf(spec.popover, 0.95)};`,
+    `--color-popover-foreground:${spec.foreground};`,
+    `--color-popover-header:${surf(spec.popoverHeader, 0.96)};`,
+    `--color-popover-border:${spec.cardBorder};`,
+    `--color-input:${surf(spec.input, 0.56)};`,
+    `--color-input-focused:${surf(spec.input, 0.72)};`,
+    `--color-input-border:${spec.inputBorder};`,
+    `--color-input-border-hover:color-mix(in srgb, var(--color-primary) 34%, ${spec.inputBorder});`,
+    `--color-input-border-focused:var(--color-primary);`,
+    `--color-user-message-bubble:${surf(spec.bubble, 0.6)};`,
+    `--color-markdown-inline-code:${surf(spec.inlineCode, 0.72)};`,
+    `--color-menu:${surf(spec.menu, 0.95)};`,
+    `--color-menu-hover:${accentWash};`,
+    `--color-foreground:${spec.foreground};`,
+    `--color-foreground-subtle:${spec.foregroundSubtle};`,
+    `--color-foreground-subtlest:${spec.foregroundSubtlest};`,
+    `--color-foreground-inverse:${spec.inverse};`,
+    `--color-primary:${primary};`,
+    `--color-primary-foreground:${primaryFg};`,
+    `--color-brand:${primary};`,
+    `--color-secondary:${surf(spec.card, 0.8)};`,
+    `--color-accent:${accentSoft};`,
+    `--color-border:${spec.border};`,
+    `--color-border-hover:color-mix(in srgb, var(--color-primary) 28%, ${spec.border});`,
+    `--color-find-highlight:${accentSoft};`,
+    `--color-find-highlight-active:${accentWash};`,
+    `--color-success:${spec.success};`,
+    `--color-success-foreground:${onColor(spec.success)};`,
+    `--color-success-surface:${rgba(spec.success, mode === "dark" ? 0.16 : 0.12)};`,
+    `--color-success-surface-foreground:${spec.success};`,
+    `--color-warning:${spec.warning};`,
+    `--color-warning-foreground:${onColor(spec.warning)};`,
+    `--color-warning-surface:${rgba(spec.warning, mode === "dark" ? 0.16 : 0.13)};`,
+    `--color-warning-surface-foreground:${spec.warning};`,
+    `--color-destructive:${spec.danger};`,
+    `--color-destructive-foreground:${onColor(spec.danger)};`,
+    `--color-destructive-surface:${rgba(spec.danger, mode === "dark" ? 0.17 : 0.1)};`,
+    `--color-destructive-surface-foreground:${spec.danger};`,
+    `--color-diff-added:${spec.success};`,
+    `--color-diff-added-foreground:${spec.success};`,
+    `--color-diff-removed:${spec.danger};`,
+    `--color-diff-removed-foreground:${spec.danger};`,
+    `--color-git-added:${spec.success};`,
+    `--color-git-deleted:${spec.danger};`,
+    `--color-git-modified:${spec.warning};`,
+    `--color-git-renamed:${primary};`,
+    `--color-git-untracked:${spec.success};`,
+    `--color-git-ignored:${spec.foregroundSubtlest};`,
+    `--color-git-descendant:${primary};`,
+    `--color-git-none:${spec.foregroundSubtlest};`,
+    `--color-scrim:${spec.scrim};`,
+    `--zb-prism-border:${spec.border};`,
+    `--zb-prism-card-border:${spec.cardBorder};`,
+    `--zb-prism-specular:${specular};`,
+    `--zb-prism-shadow:${spec.shadow};`,
+    `--zb-prism-aura-1:var(--color-primary);`,
+    `--zb-prism-aura-2:${spec.aura2};`,
+    `--zb-prism-aura-3:${spec.aura3};`,
+    `--zb-prism-ambient:${p2.ambientIntensity / 100};`,
+    `--zb-prism-chat-font:${resolveChatStack(p2) || "inherit"};`,
+    dim > 0 ? `--zcode-beautify-dim:${dim / 100};` : ""
+  ].filter(Boolean);
+}
+function prismComponentCss(p2, wall) {
+  const auraMul = p2.darkAura === "subtle" ? 0.55 : p2.darkAura === "vivid" ? 1.5 : 1;
+  const rippleDur = p2.convRipple === "full" ? 620 : p2.convRipple === "medium" ? 760 : 900;
+  return `
+html[data-zb-prism="1"] #root :where(button,a,input,select,textarea,[contenteditable="true"],[tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-primary) 72%, transparent) !important;
+  outline-offset: 2px !important;
+}
+/* The composer already paints its own focus frame (border + soft ring); the
+   global focus-visible outline added a SECOND colored bar around the text
+   input itself. Keep the frame, drop the inner bar. */
+html[data-zb-prism="1"] #root :is([data-testid="v4-composer-input"],[data-composer-layout] [contenteditable="true"],[data-composer-layout] textarea):focus,
+html[data-zb-prism="1"] #root :is([data-testid="v4-composer-input"],[data-composer-layout] [contenteditable="true"],[data-composer-layout] textarea):focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+}
+html[data-zb-prism="1"] #sidebar {
+  background: var(--color-sidebar) !important;
+  border-right: 1px solid var(--zb-prism-border) !important;
+  box-shadow: inset -1px 0 0 rgba(255,255,255,.035), inset 0 1px 0 var(--zb-prism-specular);
+  backdrop-filter: blur(14px) saturate(125%);
+}
+html[data-zb-prism="1"] #sidebar [data-testid^="task-item-"] {
+  border-radius: var(--zb-prism-radius-chip, 8px);
+  transition: background-color .13s ease, box-shadow .13s ease;
+}
+html[data-zb-prism="1"] #sidebar [data-testid^="task-item-"]:hover { background: var(--color-hover) !important; }
+html[data-zb-prism="1"] #sidebar [data-testid^="task-item-"][class*="bg-selected"] {
+  background: var(--color-card-selected) !important;
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
+html[data-zb-prism="1"][data-zb-prism-compact="1"] #sidebar [data-testid^="task-item-"] { min-height: 22px; padding-top: 1px; padding-bottom: 1px; gap: 4px; }
+html[data-zb-prism="1"][data-zb-prism-compact="1"] #sidebar [data-testid^="task-item-"] .text-ui-2xs { display: none; }
+html[data-zb-prism="1"][data-zb-prism-compact="1"] #sidebar [data-testid^="task-item-"] span { line-height: 1.25; }
+html[data-zb-prism="1"] [data-session-id="draft"] { position: relative; isolation: isolate; }
+html[data-zb-prism="1"] [data-session-id="draft"]::before {
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(58% 42% at var(--zb-prism-glow-x, 50%) var(--zb-prism-glow-y, 4%),
+      color-mix(in srgb, var(--zb-prism-aura-1) calc(26% * var(--zb-prism-ambient, 1) * ${auraMul}), transparent), transparent 72%),
+    radial-gradient(42% 34% at 80% 24%,
+      color-mix(in srgb, var(--zb-prism-aura-2) calc(18% * var(--zb-prism-ambient, 1) * ${auraMul}), transparent), transparent 76%),
+    radial-gradient(30% 26% at 18% 70%,
+      color-mix(in srgb, var(--zb-prism-aura-3) calc(10% * var(--zb-prism-ambient, 1) * ${auraMul}), transparent), transparent 78%);
+  opacity: calc(.55 + .45 * var(--zb-prism-ambient, 1));
+}
+html[data-zb-prism="1"][data-zb-prism-aura="neon"] [data-session-id="draft"]::before {
+  background:
+    radial-gradient(62% 46% at var(--zb-prism-glow-x, 50%) var(--zb-prism-glow-y, 4%),
+      color-mix(in srgb, var(--zb-prism-aura-1) calc(30% * var(--zb-prism-ambient, 1) * ${auraMul}), transparent), transparent 72%);
+}
+html[data-zb-prism="1"] [data-session-id="draft"] button[data-slot="button"]:not([data-testid]) {
+  background: color-mix(in srgb, var(--color-card) 78%, transparent) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: var(--zb-prism-radius-chip, 8px) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular);
+}
+html[data-zb-prism="1"] [data-session-id="draft"] button[data-slot="button"]:not([data-testid]):hover {
+  background: var(--color-hover) !important;
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--zb-prism-card-border)) !important;
+}
+html[data-zb-prism="1"] [data-testid="v4-composer"] [data-composer-layout] {
+  background-color: var(--color-input) !important;
+  border-color: var(--color-input-border) !important;
+  border-radius: var(--radius-xl) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular), 0 12px 32px -18px rgba(0,0,0,.55);
+  backdrop-filter: blur(18px) saturate(132%);
+}
+html[data-zb-prism="1"] [data-testid="v4-composer"] [data-composer-layout]:focus-within {
+  border-color: var(--color-input-border-focused) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 26%, transparent), inset 0 1px 0 var(--zb-prism-specular) !important;
+}
+html[data-zb-prism="1"] [data-v4-user-input-bubble] {
+  background: var(--color-user-message-bubble) !important;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 24%, var(--zb-prism-card-border)) !important;
+  border-radius: var(--radius-xl) var(--radius-xs) var(--radius-xl) var(--radius-xl) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular), 0 10px 26px -18px rgba(0,0,0,.55);
+  backdrop-filter: blur(12px) saturate(118%);
+}
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] {
+  background: var(--color-card) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular);
+  /* The host block is a bare w-full wrapper (0 padding), so the card edge cut
+     straight into the summary text and the expanded command body. Breathing
+     room inside the background keeps the pill/card readable in both the
+     collapsed summary and the expanded output. */
+  padding: 6px 12px !important;
+  box-sizing: border-box !important;
+}
+/* Nested frames inside an expanded tool call: the host wraps the detail in a
+   panel, then lets the command and output <pre> blocks carry their own card.
+   Those pre elements had zero padding and a larger radius than the outer card,
+   so the text touched the borders and the nesting read inside-out. Give each
+   layer one clear frame: detail 10px, command/output 8px + real padding. */
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] [data-testid="execute-detail"] {
+  border-color: var(--zb-prism-card-border) !important;
+  border-radius: 10px !important;
+  padding: 10px 12px !important;
+}
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] [data-testid="execute-detail"] div[class*="col-span-2"][class*="max-h-"] {
+  margin-right: 0 !important;
+  max-height: 72px !important;
+  padding: 6px 12px !important;
+  background: var(--color-card) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: 8px !important;
+  box-sizing: border-box !important;
+}
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] [data-testid="execute-detail"] div[class*="mask-image"][class*="max-h-"] {
+  max-height: 120px !important;
+  padding: 8px 12px !important;
+  background: var(--color-card) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: 8px !important;
+  box-sizing: border-box !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] [data-testid="execute-detail"] div[class*="col-span-2"] pre,
+html[data-zb-prism="1"] [data-testid^="chat-tool-call-block"] [data-testid="bash-result-output"] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+html[data-zb-prism="1"] [data-testid="composer-status-row"] button {
+  background: color-mix(in srgb, var(--color-card) 76%, transparent) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: 999px !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular);
+}
+html[data-zb-prism="1"] [data-testid="composer-status-row"] button:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 34%, var(--zb-prism-card-border)) !important;
+}
+html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]) pre {
+  background: var(--color-card) !important;
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular);
+}
+html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]) code:not(pre code) {
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--zb-prism-card-border) 70%, transparent);
+}
+html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]) :is(blockquote) {
+  border-left: 2px solid color-mix(in srgb, var(--color-primary) 55%, transparent) !important;
+  background: color-mix(in srgb, var(--color-primary) 5%, transparent);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]) :is(table) {
+  border: 1px solid var(--zb-prism-card-border) !important;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+html[data-zb-prism="1"] :is([data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]) :is(th) { background: var(--color-card-selected) !important; }
+html[data-zb-prism="1"] :is([role="menu"],[role="dialog"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="dialog-content"]):not(.zu-settings):not(.zu-sub-pop):not(.zu-more-panel):not(.zusage-panel):not(.zb-dd-pop):not(.tip) {
+  background-color: var(--color-popover) !important;
+  background-image: linear-gradient(180deg, rgba(255,255,255,.045), transparent 52%) !important;
+  border: 1px solid var(--color-popover-border) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular), ${"var(--zb-prism-shadow)"} !important;
+  backdrop-filter: blur(18px) saturate(140%) !important;
+}
+html[data-zb-prism="1"] [data-radix-popper-content-wrapper] > :is(div,section):not(.zb-dd-pop):not(.tip):not(.zu-settings):not(.zu-sub-pop):not(.zu-more-panel):not(.zusage-panel) {
+  background-color: var(--color-popover) !important;
+  border: 1px solid var(--color-popover-border) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: inset 0 1px 0 var(--zb-prism-specular), var(--zb-prism-shadow) !important;
+  backdrop-filter: blur(18px) saturate(140%) !important;
+}
+html[data-zb-prism="1"] :is([role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"]):hover {
+  background: var(--color-menu-hover) !important;
+}
+html[data-zb-prism="1"] [data-testid="chat-model-select-trigger"]:hover,
+html[data-zb-prism="1"] [data-testid="chat-context-usage-trigger"]:hover {
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent) !important;
+}
+html[data-zb-prism="1"] [data-testid="chat-context-usage-trigger"] {
+  border: 1px solid color-mix(in srgb, var(--color-primary) 22%, transparent) !important;
+  border-radius: 999px !important;
+}
+/* Reasoning/context meters keep their own semantic fill (success/warning/error
+   bands); Prism only tints the empty track. */
+html[data-zb-prism="1"] [data-testid="composer-thought-meter"] {
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent) !important;
+}
+html[data-zb-prism="1"] .zb-prism-caret {
+  position: fixed; left: 0; top: 0; width: 2px; border-radius: 1px;
+  background: var(--color-primary); pointer-events: none; opacity: 0;
+  transition: transform 70ms linear, height 70ms linear, opacity 90ms linear;
+  z-index: 2147483000; box-shadow: 0 0 8px color-mix(in srgb, var(--color-primary) 55%, transparent);
+}
+html[data-zb-prism="1"][data-zb-prism-motion="off"] .zb-prism-caret { transition: none; }
+html[data-zb-prism="1"][data-zb-prism-reduced="1"] .zb-prism-caret { transition: none; }
+html[data-zb-prism="1"] .zb-prism-ripple {
+  position: fixed; left: 0; top: 0; width: 180px; height: 180px; border-radius: 50%;
+  transform: translate(-50%, -50%) scale(.25); pointer-events: none; opacity: 0;
+  background: radial-gradient(circle, color-mix(in srgb, var(--color-primary) 34%, transparent), transparent 68%);
+  z-index: 2147482999; animation: zb-prism-ripple ${rippleDur}ms cubic-bezier(.16,1,.3,1) forwards;
+}
+html[data-zb-prism="1"] .zb-prism-ripple[data-kind="conv"] { width: 130px; height: 130px; }
+html[data-zb-prism="1"] .zb-prism-ripple[data-strength="subtle"] { width: 110px; height: 110px; animation-duration: 980ms; }
+html[data-zb-prism="1"] .zb-prism-ripple[data-strength="full"] { width: 210px; height: 210px; animation-duration: 620ms; }
+html[data-zb-prism="1"][data-zb-prism-motion="off"] .zb-prism-ripple,
+html[data-zb-prism="1"][data-zb-prism-reduced="1"] .zb-prism-ripple { display: none; animation: none; }
+@keyframes zb-prism-ripple {
+  from { opacity: .5; transform: translate(-50%, -50%) scale(.25); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(2.6); }
+}
+`;
+}
+function buildPrismEngineScript(prism) {
+  const cfg = normalizePrism(prism);
+  return `(function(){
+  var CFG = ${JSON.stringify(cfg)};
+  var G = window.__zbPrismEngine || (window.__zbPrismEngine = {});
+  var ROOT = document.documentElement;
+  var ATTR = 'data-zb-prism';
+  var ATTRS = [ATTR,'data-zb-prism-palette','data-zb-prism-accent','data-zb-prism-accent-src','data-zb-prism-corner','data-zb-prism-motion','data-zb-prism-compact','data-zb-prism-lig','data-zb-prism-aura','data-zb-prism-caret','data-zb-prism-reduced'];
+  var VARS = ['--zb-prism-accent','--zb-prism-on-accent','--zb-prism-glow-x','--zb-prism-glow-y'];
+
+  G.destroy = function(){
+    if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; }
+    if (G.modelTimer) { clearInterval(G.modelTimer); G.modelTimer = 0; }
+    if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} G.modelObs = null; }
+    if (G.htmlObs) { try { G.htmlObs.disconnect(); } catch (e) {} G.htmlObs = null; }
+    if (G.mq && G.mqHandler) { try { G.mq.removeEventListener('change', G.mqHandler); } catch (e) {} }
+    if (G.off) { try { G.off(); } catch (e) {} G.off = null; }
+    for (var i = 0; i < ATTRS.length; i++) ROOT.removeAttribute(ATTRS[i]);
+    for (var v = 0; v < VARS.length; v++) ROOT.style.removeProperty(VARS[v]);
+    var caret = document.getElementById('zb-prism-caret'); if (caret) caret.remove();
+    var ripples = document.querySelectorAll('.zb-prism-ripple');
+    for (var r = 0; r < ripples.length; r++) ripples[r].remove();
+    G.ripples = [];
+    G.trig = null;
+    G.frames = 0;
+  };
+  try { G.destroy(); } catch (e) {}
+  if (!CFG.enabled) return;
+
+  G.frames = 0;
+  G.ripples = [];
+  ROOT.setAttribute(ATTR, '1');
+  ROOT.setAttribute('data-zb-prism-palette', CFG.palette);
+  ROOT.setAttribute('data-zb-prism-accent', CFG.accentTone);
+  ROOT.setAttribute('data-zb-prism-corner', CFG.cornerStyle);
+  ROOT.setAttribute('data-zb-prism-motion', CFG.motionLevel);
+  ROOT.setAttribute('data-zb-prism-compact', CFG.sidebarCompact ? '1' : '0');
+  ROOT.setAttribute('data-zb-prism-lig', CFG.codeLigatures ? '1' : '0');
+  ROOT.setAttribute('data-zb-prism-aura', CFG.darkAura);
+
+  var mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function reduced(){ return !!(mq && mq.matches && !CFG.ignoreReducedMotion); }
+  function isDark(){ return ROOT.classList.contains('dark') || ROOT.classList.contains('theme-zai-dark'); }
+  function hexLum(hex){
+    if (!hex || hex.charAt(0) !== '#') return -1;
+    var h = hex.slice(1);
+    if (h.length === 3) h = h.charAt(0)+h.charAt(0)+h.charAt(1)+h.charAt(1)+h.charAt(2)+h.charAt(2);
+    if (h.length !== 6) return -1;
+    var r = parseInt(h.slice(0,2),16)/255, g = parseInt(h.slice(2,4),16)/255, b = parseInt(h.slice(4,6),16)/255;
+    function f(c){ return c <= 0.04045 ? c/12.92 : Math.pow((c+0.055)/1.055, 2.4); }
+    return 0.2126*f(r) + 0.7152*f(g) + 0.0722*f(b);
+  }
+  function onColor(hex){ return hexLum(hex) > 0.42 ? '#0B0B0E' : '#FFFFFF'; }
+
+  var HOST_ACCENT = '';
+  try { HOST_ACCENT = (window.__zcodeBeautify && window.__zcodeBeautify.hostAccent) || ''; } catch (e) {}
+  if (!HOST_ACCENT) {
+    try { HOST_ACCENT = (getComputedStyle(ROOT).getPropertyValue('--color-primary') || '').trim(); } catch (e) {}
+    if (window.__zcodeBeautify) window.__zcodeBeautify.hostAccent = HOST_ACCENT;
+  }
+
+  var TONES = ${JSON.stringify(MODEL_TONES)};
+  function modelAccent(){
+    var trig = document.querySelector('[data-testid="chat-model-select-trigger"]');
+    if (!trig) return null;
+    var raw = ((trig.getAttribute('data-model-current-value') || '') + ' ' + (trig.getAttribute('aria-label') || '')).toLowerCase();
+    if (!raw) return null;
+    for (var i = 0; i < TONES.length; i++) {
+      if (raw.indexOf(TONES[i][0]) >= 0) return isDark() ? TONES[i][1] : TONES[i][2];
+    }
+    return null;
+  }
+
+  function applyAccent(){
+    if (CFG.accentTone !== 'follow') {
+      ROOT.removeAttribute('data-zb-prism-accent-src');
+      ROOT.style.removeProperty('--zb-prism-accent');
+      ROOT.style.removeProperty('--zb-prism-on-accent');
+      return;
+    }
+    var hit = modelAccent();
+    var color = hit || (/^#[0-9a-fA-F]{6}$/.test(HOST_ACCENT) ? HOST_ACCENT : '');
+    if (!color) color = isDark() ? '#669DF6' : '#2563EB';
+    ROOT.style.setProperty('--zb-prism-accent', color);
+    ROOT.style.setProperty('--zb-prism-on-accent', onColor(color));
+    ROOT.setAttribute('data-zb-prism-accent-src', hit ? 'model' : 'host');
+  }
+
+  var offFns = [];
+  function on(target, ev, fn, opts){
+    if (!target || !target.addEventListener) return;
+    target.addEventListener(ev, fn, opts);
+    offFns.push(function(){ try { target.removeEventListener(ev, fn, opts); } catch (e) {} });
+  }
+  G.off = function(){ for (var i = 0; i < offFns.length; i++) { try { offFns[i](); } catch (e) {} } offFns = []; };
+
+  // --- follow-model accent: trigger attrs + a low-frequency finder ----------
+  function watchTrigger(){
+    var trig = document.querySelector('[data-testid="chat-model-select-trigger"]');
+    if (!trig) return;
+    if (G.trig === trig) return;
+    if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} }
+    G.trig = trig;
+    G.modelObs = new MutationObserver(function(){ applyAccent(); });
+    G.modelObs.observe(trig, { attributes: true, attributeFilter: ['data-model-current-value','aria-label'] });
+    applyAccent();
+  }
+  watchTrigger();
+  // The fallback accent must land even when no model trigger exists yet
+  // (draft/new-window states) \u2014 otherwise follow-model has no colour until a
+  // click or the finder interval fires.
+  applyAccent();
+  G.modelTimer = setInterval(function(){ if (document.hidden) return; watchTrigger(); }, 1500);
+  on(document, 'click', function(){ setTimeout(function(){ watchTrigger(); applyAccent(); }, 0); }, true);
+  if (typeof MutationObserver === 'function') {
+    G.htmlObs = new MutationObserver(function(){ applyAccent(); });
+    G.htmlObs.observe(ROOT, { attributes: true, attributeFilter: ['class'] });
+  }
+
+  // --- ambient glow drift (the only continuous loop) ------------------------
+  function stopGlow(){ if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; } }
+  function startGlow(){
+    if (G.raf || reduced() || CFG.motionLevel === 'off' || !CFG.homeGlow || CFG.ambientIntensity === 0) return;
+    if (document.hidden) return;
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var speed = CFG.motionLevel === 'ultra' ? 0.11 : CFG.motionLevel === 'standard' ? 0.065 : 0.032;
+    function step(t){
+      if (!G.raf) return;
+      if (document.hidden) { G.raf = 0; return; }
+      G.frames++;
+      var e = (t - t0) / 1000;
+      var x = 50 + Math.sin(e * speed) * 10;
+      var y = 5 + Math.cos(e * speed * 0.83) * 6;
+      ROOT.style.setProperty('--zb-prism-glow-x', x.toFixed(2) + '%');
+      ROOT.style.setProperty('--zb-prism-glow-y', y.toFixed(2) + '%');
+      G.raf = requestAnimationFrame(step);
+    }
+    G.raf = requestAnimationFrame(step);
+  }
+  function syncMotion(){
+    ROOT.setAttribute('data-zb-prism-reduced', reduced() ? '1' : '0');
+    stopGlow();
+    startGlow();
+  }
+  syncMotion();
+  on(document, 'visibilitychange', function(){
+    if (document.hidden) stopGlow();
+    else startGlow();
+  });
+  if (mq) {
+    G.mq = mq;
+    G.mqHandler = function(){ syncMotion(); };
+    try { mq.addEventListener('change', G.mqHandler); } catch (e) {}
+  }
+
+  // --- pointer ripples -------------------------------------------------------
+  function spawnRipple(e, kind){
+    if (!document.body) return;
+    var d = document.createElement('span');
+    d.className = 'zb-prism-ripple';
+    d.setAttribute('data-kind', kind);
+    d.setAttribute('data-strength', CFG.convRipple);
+    d.style.left = e.clientX + 'px';
+    d.style.top = e.clientY + 'px';
+    document.body.appendChild(d);
+    G.ripples.push(d);
+    setTimeout(function(){ if (d.parentNode) d.remove(); var i = G.ripples.indexOf(d); if (i >= 0) G.ripples.splice(i, 1); }, 1100);
+  }
+  on(document, 'pointerdown', function(e){
+    if (reduced() || CFG.motionLevel === 'off') return;
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (CFG.homeRipple && t.closest('[data-session-id="draft"]')) spawnRipple(e, 'home');
+    else if (CFG.convRipple !== 'off' && t.closest('[data-v4-timeline-scroll],[data-testid="v4-timeline"],[data-v4-timeline-content-column]')) spawnRipple(e, 'conv');
+  }, true);
+
+  // --- smooth caret ----------------------------------------------------------
+  if (CFG.smoothCaret && !reduced() && document.body) {
+    var caret = document.createElement('div');
+    caret.id = 'zb-prism-caret';
+    caret.className = 'zb-prism-caret';
+    document.body.appendChild(caret);
+    var hide = function(){ caret.style.opacity = '0'; };
+    var update = function(){
+      if (document.hidden) { hide(); return; }
+      var sel = window.getSelection && window.getSelection();
+      if (!sel || !sel.rangeCount || !sel.isCollapsed) { hide(); return; }
+      var node = sel.anchorNode;
+      if (!node) { hide(); return; }
+      var el = node.nodeType === 1 ? node : node.parentElement;
+      if (!el || !el.closest || !el.closest('[contenteditable="true"]')) { hide(); return; }
+      var r = sel.getRangeAt(0).cloneRange();
+      r.collapse(true);
+      var rect = r.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) { hide(); return; }
+      var host = el.closest('[contenteditable="true"]');
+      var cs = getComputedStyle(host);
+      var lh = parseFloat(cs.lineHeight);
+      if (!isFinite(lh) || lh <= 0) lh = rect.height || 18;
+      caret.style.height = Math.max(10, lh) + 'px';
+      caret.style.transform = 'translate3d(' + (rect.left - 1) + 'px,' + (rect.top + (rect.height - lh) / 2) + 'px,0)';
+      caret.style.opacity = '1';
+    };
+    on(document, 'selectionchange', update);
+    on(document, 'input', update, true);
+    on(window, 'scroll', update, true);
+    on(window, 'resize', update);
+    ROOT.setAttribute('data-zb-prism-caret', '1');
+    setTimeout(update, 60);
+  }
+  })();`;
+}
+var DEFAULT_PRISM, PRISM_PRESETS, PALETTES, ACCENT_TONES, CORNER_STYLES, CHAT_FONTS, CODE_FONTS, AURA_STYLES, AURAS, MOTION_LEVELS, CONV_RIPPLES, AMBIENT_STEPS, CHAT_FALLBACK, CHAT_FONT_STACKS, CODE_STACK_DEFAULT, CODE_STACKS, CODE_FALLBACK, SPECS, ACCENTS, CORNER_RADII, MODEL_TONES;
+var init_prism = __esm({
+  "dist/core/prism.js"() {
+    "use strict";
+    DEFAULT_PRISM = {
+      enabled: false,
+      palette: "obsidian",
+      accentTone: "follow",
+      cornerStyle: "balanced",
+      chatFont: "default",
+      chatFontCustom: "",
+      codeFont: "default",
+      codeFontCustom: "",
+      codeLigatures: false,
+      ambientIntensity: 100,
+      darkAuraStyle: "prism",
+      darkAura: "balanced",
+      motionLevel: "ultra",
+      homeGlow: true,
+      homeRipple: true,
+      convRipple: "off",
+      smoothCaret: true,
+      sidebarCompact: false,
+      ignoreReducedMotion: false
+    };
+    PRISM_PRESETS = {
+      // Full Visuals / 全效 (upstream `ultra`; targetFps + mascot have no ZCode落点)
+      ultra: {
+        motionLevel: "ultra",
+        homeRipple: true,
+        homeGlow: true,
+        sidebarCompact: false,
+        smoothCaret: true,
+        ambientIntensity: 100
+      },
+      // Deep Focus / 专注
+      focus: {
+        motionLevel: "subtle",
+        homeRipple: false,
+        homeGlow: false,
+        convRipple: "off",
+        sidebarCompact: true,
+        smoothCaret: true,
+        ambientIntensity: 35
+      },
+      // Silent Eco / 节能
+      eco: {
+        motionLevel: "off",
+        homeRipple: false,
+        homeGlow: false,
+        convRipple: "off",
+        sidebarCompact: false,
+        smoothCaret: false,
+        ambientIntensity: 0
+      }
+    };
+    PALETTES = ["obsidian", "warm", "crystal", "alabaster"];
+    ACCENT_TONES = ["follow", "cobalt", "iris", "amber", "mono"];
+    CORNER_STYLES = ["sharp", "balanced", "soft"];
+    CHAT_FONTS = ["default", "system-sans", "noto-sans", "inter", "harmony", "custom"];
+    CODE_FONTS = ["default", "jetbrains", "cascadia", "sfmono", "custom"];
+    AURA_STYLES = ["prism", "neon"];
+    AURAS = ["subtle", "balanced", "vivid"];
+    MOTION_LEVELS = ["off", "subtle", "standard", "ultra"];
+    CONV_RIPPLES = ["off", "subtle", "medium", "full"];
+    AMBIENT_STEPS = [0, 35, 70, 100];
+    CHAT_FALLBACK = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', sans-serif";
+    CHAT_FONT_STACKS = {
+      "system-sans": CHAT_FALLBACK,
+      "noto-sans": "'Noto Sans SC', 'Noto Sans TC', 'Noto Sans JP', 'Noto Sans KR', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif",
+      inter: "'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif",
+      harmony: "'HarmonyOS Sans SC', 'HarmonyOS Sans', 'MiSans', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif"
+    };
+    CODE_STACK_DEFAULT = "'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Google Sans Code', Consolas, ui-monospace, monospace";
+    CODE_STACKS = {
+      jetbrains: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, ui-monospace, monospace",
+      cascadia: "'Cascadia Code', 'Cascadia Mono', 'Fira Code', Consolas, ui-monospace, monospace",
+      sfmono: "'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, ui-monospace, monospace"
+    };
+    CODE_FALLBACK = "'Cascadia Code', 'JetBrains Mono', 'SF Mono', SFMono-Regular, Menlo, Consolas, ui-monospace, monospace";
+    SPECS = {
+      obsidian: {
+        sidebar: "#09090B",
+        canvas: "#0E0E11",
+        card: "#141418",
+        cardSelected: "#1C1C22",
+        cardBorder: "rgba(218,228,255,.067)",
+        border: "rgba(218,228,255,.051)",
+        foreground: "#F2F2F5",
+        foregroundSubtle: "#C4C4CE",
+        foregroundSubtlest: "#8A8A98",
+        inverse: "#0B0B0E",
+        input: "#141418",
+        inputBorder: "rgba(218,228,255,.09)",
+        placeholder: "#626270",
+        primary: "#669DF6",
+        link: "#8AB4F8",
+        success: "#50A37B",
+        warning: "#F2B84B",
+        danger: "#E5534B",
+        menu: "#0D0E12",
+        popover: "#17181E",
+        popoverHeader: "#1C1D24",
+        bubble: "#1A1B21",
+        inlineCode: "#1C1E26",
+        specular: "rgba(235,243,255,.114)",
+        aura2: "#9B72CB",
+        aura3: "#FBBC04",
+        scrim: "rgba(9,9,11,.74)",
+        shadow: "0 20px 46px -14px rgba(0,0,0,.7)"
+      },
+      warm: {
+        sidebar: "#10100F",
+        canvas: "#141413",
+        card: "#1B1A18",
+        cardSelected: "#22201D",
+        cardBorder: "rgba(245,240,230,.078)",
+        border: "rgba(245,240,230,.055)",
+        foreground: "#F2EFE9",
+        foregroundSubtle: "#CEC8BC",
+        foregroundSubtlest: "#A39E93",
+        inverse: "#141413",
+        input: "#1B1A18",
+        inputBorder: "rgba(245,240,230,.09)",
+        placeholder: "#6E6A61",
+        primary: "#D97757",
+        link: "#E59377",
+        success: "#56A87E",
+        warning: "#E5A93B",
+        danger: "#E5534B",
+        menu: "#181614",
+        popover: "#191816",
+        popoverHeader: "#23211E",
+        bubble: "#201E1B",
+        inlineCode: "#23211E",
+        specular: "rgba(255,248,236,.10)",
+        aura2: "#E59377",
+        aura3: "#F6BD60",
+        scrim: "rgba(0,0,0,.64)",
+        shadow: "0 20px 46px -14px rgba(0,0,0,.62)"
+      },
+      crystal: {
+        sidebar: "#E8EEF6",
+        canvas: "#F4F7FB",
+        card: "#FFFFFF",
+        cardSelected: "#EDF3FB",
+        cardBorder: "rgba(15,23,42,.15)",
+        border: "rgba(15,23,42,.11)",
+        foreground: "#0F172A",
+        foregroundSubtle: "#334155",
+        foregroundSubtlest: "#4B5B73",
+        inverse: "#FFFFFF",
+        input: "#FFFFFF",
+        inputBorder: "rgba(15,23,42,.15)",
+        placeholder: "#596880",
+        primary: "#2563EB",
+        link: "#1D4ED8",
+        success: "#059669",
+        warning: "#D97706",
+        danger: "#DC2626",
+        menu: "#FCFDFF",
+        popover: "#FFFFFF",
+        popoverHeader: "#F8FAFC",
+        bubble: "#EAF1FB",
+        inlineCode: "#E6EDF7",
+        specular: "rgba(255,255,255,.95)",
+        aura2: "#7C3AED",
+        aura3: "#D97706",
+        scrim: "rgba(15,23,42,.36)",
+        shadow: "0 18px 38px -12px rgba(15,23,42,.24)"
+      },
+      alabaster: {
+        sidebar: "#EBE6DC",
+        canvas: "#F6F4EE",
+        card: "#FFFFFF",
+        cardSelected: "#F1ECE2",
+        cardBorder: "rgba(42,32,20,.157)",
+        border: "rgba(42,32,20,.114)",
+        foreground: "#1C1814",
+        foregroundSubtle: "#3F3830",
+        foregroundSubtlest: "#574F45",
+        inverse: "#FFFFFF",
+        input: "#FFFFFF",
+        inputBorder: "rgba(42,32,20,.15)",
+        placeholder: "#645B50",
+        primary: "#C25934",
+        link: "#B54D28",
+        success: "#15803D",
+        warning: "#D97706",
+        danger: "#DC2626",
+        menu: "#FDFBF7",
+        popover: "#FFFFFF",
+        popoverHeader: "#F8F4EC",
+        bubble: "#EFECE2",
+        inlineCode: "#EAE4D8",
+        specular: "rgba(255,255,255,.9)",
+        aura2: "#D97757",
+        aura3: "#D97706",
+        scrim: "rgba(32,24,16,.34)",
+        shadow: "0 18px 38px -12px rgba(42,32,20,.2)"
+      }
+    };
+    ACCENTS = {
+      cobalt: { dark: "#669DF6", light: "#2563EB" },
+      iris: { dark: "#A58AF8", light: "#7C3AED" },
+      amber: { dark: "#F2B84B", light: "#D97706" },
+      mono: { dark: "#D4D7E0", light: "#334155" }
+    };
+    CORNER_RADII = {
+      sharp: { xs: "2px", sm: "4px", md: "6px", lg: "8px", xl: "10px", xxl: "12px", xxxl: "14px", chip: "4px" },
+      balanced: { xs: "4px", sm: "6px", md: "9px", lg: "12px", xl: "16px", xxl: "18px", xxxl: "22px", chip: "8px" },
+      soft: { xs: "6px", sm: "8px", md: "12px", lg: "16px", xl: "20px", xxl: "24px", xxxl: "28px", chip: "12px" }
+    };
+    MODEL_TONES = [
+      // keyword, dark-host accent, light-host accent
+      ["claude", "#D97757", "#B8571F"],
+      ["anthropic", "#D97757", "#B8571F"],
+      ["gemini", "#669DF6", "#2563EB"],
+      ["google", "#669DF6", "#2563EB"],
+      ["openai", "#67C69C", "#0F8A6D"],
+      ["gpt", "#67C69C", "#0F8A6D"],
+      ["deepseek", "#6E8BFF", "#3B5BDB"],
+      ["grok", "#B6BFCC", "#5B6675"],
+      ["xai", "#B6BFCC", "#5B6675"],
+      ["qwen", "#8A76FF", "#5546D6"],
+      ["tongyi", "#8A76FF", "#5546D6"],
+      ["kimi", "#9A7BFF", "#6746E0"],
+      ["moonshot", "#9A7BFF", "#6746E0"],
+      ["glm", "#6C9BFF", "#2457BF"],
+      ["zhipu", "#6C9BFF", "#2457BF"],
+      ["llama", "#6C9BFF", "#0866FF"],
+      ["mistral", "#F2A65A", "#C95600"]
+    ];
+  }
+});
+
 // dist/core/target.js
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -433,6 +1351,16 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var MAX_STARTUP_WAIT_MS = 15000;
   var runBootstrapBody = function() {
   if (!window.__zcodeBeautify) window.__zcodeBeautify = {};
+  // Prism follow-model fallback: capture the HOST accent BEFORE this
+  // generation's stylesheet is applied (reading it later would return our own
+  // override). Cached for the page lifetime so re-injections keep the original
+  // host/Monet accent instead of drifting to a Prism palette value.
+  if (!window.__zcodeBeautify.hostAccent) {
+    try {
+      window.__zcodeBeautify.hostAccent =
+        (getComputedStyle(document.documentElement).getPropertyValue('--color-primary') || '').trim();
+    } catch (e) {}
+  }
   var VIDEO_SRC = ${JSON.stringify(videoSrc)};
   var WP_IMG = ${JSON.stringify(payload.wallpaperDataUri ?? "")};
   var VOL = Math.max(0, Math.min(100, Math.round(${JSON.stringify(payload.videoVolume ?? 0)})));
@@ -512,6 +1440,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var zbHoverRowEl = null;
   var zbHoverRectTop = 0;
   var zbHoverRectLeft = 0;
+  // Turn-tick preview state: the hovered tick's data-turn-id (matched against
+  // a prompt row's mid), and whether the card was opened FROM KEYBOARD focus
+  // (in which case the matched row takes focus once the data lands).
+  var zbHoverTurnMid = '';
+  var zbHoverFocusOpen = false;
+  // Input modality: focusin may open the turn card ONLY when the user reached
+  // the tick with Tab, never when a mouse click merely focused it.
+  var zbHoverKeyNav = false;
   // \u6807\u9898\u6587\u4EF6\u5F15\u7528 (title file citations) state + tables \u2014 top-of-body for the
   // same hoisting reason as the hover slots above: applyChatLook calls into
   // the title engine from the fast paths, before the helper section below
@@ -625,6 +1561,11 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // CSS arrives already sanitized and rewritten to the real selectors.
   var RECIPES = ${JSON.stringify(bubbleRecipes(BUBBLE_SELECTOR_REAL))};
   var CUSTOM_CSS = ${JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL))};
+  // Prism \u4E3B\u9898 engine: booted BEFORE the fast paths. Motion/follow-model/
+  // ripple/caret options live only in this script (not in the CSS text), so a
+  // changes-only push would otherwise be swallowed by the identity guards and
+  // never reach the renderer. It tears the previous generation down first.
+${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // Volume-only fast path: changing just the audio must not rebuild the
   // video (instant switch would retire + re-create the decoder). VOL must be
   // declared ABOVE this block \u2014 it used to sit below the fast path, which
@@ -1427,6 +2368,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     }
     return '';
   }
+  /** Conversation turn tick \u2192 its message id (the data-turn-id ANCHOR); ''
+   *  for sidebar rows and anything else. */
+  function zbHoverTurnOf(anchor) {
+    var tid = (anchor && anchor.getAttribute('data-testid')) || '';
+    return tid.indexOf('v4-turn-navigator-item-') === 0
+      ? (anchor.getAttribute('data-turn-id') || '')
+      : '';
+  }
   function zbHoverCardEl() {
     return document.getElementById(MARKER + '-hover-card');
   }
@@ -1437,6 +2386,8 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverCur = '';
     zbHoverPend = '';
     zbHoverRowEl = null;
+    zbHoverTurnMid = '';
+    zbHoverFocusOpen = false;
   }
   function zbHoverScheduleClose() {
     clearTimeout(zbHoverTimer);
@@ -1452,18 +2403,34 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     if (!row) return;
     var id = zbHoverSessionId(row);
     if (!id) return;
+    var turnMid = zbHoverTurnOf(row);
     clearTimeout(zbHoverCloseTimer);
-    if (zbHoverCur === id && card) return;
+    if (zbHoverCur === id && card) {
+      // Same conversation, another TICK: the data is already in the card \u2014
+      // just move the matched marker and re-anchor beside the new tick.
+      // (A sidebar\u2192tick move of the same session upgrades the skin too.)
+      if (turnMid) zbHoverRetarget(card, row, turnMid);
+      return;
+    }
     // mouseover also fires when crossing INTO nested children of the row \u2014
     // the pending delay tracks the session, not the element, so crossing
-    // children never restarts the 300ms timer from zero.
-    if (zbHoverPend === id) return;
+    // children never restarts the 300ms timer from zero. While pending, a
+    // DIFFERENT tick of the same session becomes the anchor, so the card
+    // opens beside the tick the pointer actually rests on.
+    if (zbHoverPend === id) {
+      if (turnMid) {
+        zbHoverRowEl = row;
+        var hrc1 = row.getBoundingClientRect();
+        zbHoverRectTop = hrc1.top; zbHoverRectLeft = hrc1.left;
+      }
+      return;
+    }
     clearTimeout(zbHoverTimer);
     zbHoverPend = id;
     zbHoverRowEl = row;
     var hrc = row.getBoundingClientRect();
     zbHoverRectTop = hrc.top; zbHoverRectLeft = hrc.left;
-    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(row, id); }, 300);
+    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(zbHoverRowEl, id); }, 300);
   }
   function zbHoverOut(e) {
     var card = zbHoverCardEl();
@@ -1475,7 +2442,12 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     }
     var row = zbHoverRow(e.target);
     if (!row) return;
-    if (zbHoverRow(e.relatedTarget) === row) return; // still inside the row
+    var nextRow = zbHoverRow(e.relatedTarget);
+    if (nextRow === row) return; // still inside the row
+    // Crossing the strip from one tick to another of the SAME conversation:
+    // the pointer briefly leaves the old tick; close only when the 180ms
+    // grace runs out without reaching the next tick (zbHoverOver retargets).
+    if (card && nextRow && zbHoverSessionId(nextRow) === zbHoverCur) return;
     if (card && card.contains(e.relatedTarget)) return; // onto the card
     zbHoverScheduleClose();
   }
@@ -1500,16 +2472,131 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   function zbHoverText(t) {
     return String(t == null ? '' : t).replace(/\\s+/g, ' ').trim();
   }
+  /** sessionHoverMax: the card's VISIBLE ROW COUNT (height window, not a
+   *  data cap \u2014 every prompt stays rendered and older ones scroll). */
+  function zbHoverMax() {
+    var cap = window.__zcodeBeautify ? Number(window.__zcodeBeautify.hoverMax) : NaN;
+    return Number.isFinite(cap) && cap >= 1 ? Math.min(60, Math.round(cap)) : 10;
+  }
+  /** Height window in px. Turn ticks use the taller 34px rows; the sidebar
+   *  card keeps its 28px rows. Always leaves room for the card's padding and
+   *  border inside the viewport. */
+  function zbHoverWindowHeight(turn) {
+    var rowH = turn ? 34 : 28;
+    var vh = window.innerHeight || 800;
+    var maxH = Math.max(72, Math.min(470, Math.round(vh * 0.56), zbHoverMax() * rowH));
+    return Math.min(maxH, Math.max(72, vh - 80));
+  }
+  /** Mark the prompt row whose message id matches the hovered tick. The
+   *  marker is a narrow accent bar + faint tint; the row is scrolled into
+   *  view. Without a match the list keeps its default (newest-at-bottom)
+   *  scroll position. */
+  function zbHoverMarkTurn(card, mid, scroll) {
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (!list) return null;
+    var rows = list.querySelectorAll('.' + MARKER + '-hov-row');
+    var matched = null;
+    for (var i = 0; i < rows.length; i++) {
+      var on = !!(mid && rows[i].getAttribute('data-mid') === mid);
+      rows[i].classList.toggle(MARKER + '-hov-match', on);
+      if (on) { matched = rows[i]; rows[i].setAttribute('aria-current', 'true'); }
+      else rows[i].removeAttribute('aria-current');
+    }
+    if (scroll) {
+      if (matched) {
+        var top = matched.offsetTop - Math.max(0, (list.clientHeight - matched.offsetHeight) / 2);
+        list.scrollTop = Math.max(0, Math.min(top, list.scrollHeight - list.clientHeight));
+      } else {
+        list.scrollTop = list.scrollHeight;
+      }
+    }
+    return matched;
+  }
+  /** Flip an existing card into the turn-tick skin (a same-session move from
+   *  the sidebar row onto a tick); no-op when already there. */
+  function zbHoverCardTurn(card, on) {
+    if (!card) return;
+    card.classList.toggle(MARKER + '-hov-turn', !!on);
+    if (!on) return;
+    card.setAttribute('role', 'dialog');
+    if (!card.getAttribute('aria-label')) card.setAttribute('aria-label', '\u8F6E\u6B21\u6807\u9898');
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (!list) return;
+    list.style.maxHeight = zbHoverWindowHeight(true) + 'px';
+    // A card that opened from the sidebar may already hold rows; upgrade them
+    // to the turn card's keyboard contract (new fills do this inline).
+    var rows = list.querySelectorAll('.' + MARKER + '-hov-row');
+    for (var i = 0; i < rows.length; i++) {
+      var full = rows[i].textContent || '';
+      rows[i].setAttribute('title', full);
+      rows[i].setAttribute('role', 'button');
+      rows[i].setAttribute('tabindex', '0');
+      rows[i].setAttribute('aria-label', full);
+    }
+  }
+  /** Same conversation, another tick: retarget the marker + anchor in place. */
+  function zbHoverRetarget(card, row, mid) {
+    zbHoverRowEl = row;
+    var rc = row.getBoundingClientRect();
+    zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    zbHoverTurnMid = mid;
+    zbHoverCardTurn(card, true);
+    zbHoverMarkTurn(card, mid, true);
+    zbHoverPlace(card, rc);
+  }
+  /** Reposition after the async fill changes the card's height. */
+  function zbHoverReposition(card) {
+    if (!card || !zbHoverRowEl || !zbHoverRowEl.isConnected) return;
+    zbHoverPlace(card, zbHoverRowEl.getBoundingClientRect());
+  }
+  /** Focus-only full-title bubble: a single-line row can't show its whole
+   *  title, and ::title is hover-only. Shown only when the row actually
+   *  overflows (short rows already read in full). */
+  function zbHoverTip(card, row, show) {
+    var tip = card.querySelector('.' + MARKER + '-hov-tip');
+    if (!show) { if (tip) tip.remove(); return; }
+    if (!row) return;
+    if (row.scrollWidth <= row.clientWidth + 2) { if (tip) tip.remove(); return; }
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = MARKER + '-hov-tip';
+      card.appendChild(tip);
+    }
+    tip.textContent = row.getAttribute('title') || row.textContent || '';
+    var r = row.getBoundingClientRect();
+    var vw = window.innerWidth, vh = window.innerHeight;
+    tip.style.maxWidth = Math.min(360, vw - 16) + 'px';
+    // Measure the bubble at a neutral left edge FIRST: a fixed box with
+    // width:auto inside this flex card can otherwise shrink to one character.
+    tip.style.left = '8px';
+    var tw = tip.offsetWidth || Math.min(360, vw - 16);
+    tip.style.left = Math.max(8, Math.min(r.left, vw - 8 - tw)) + 'px';
+    // Prefer above the row; flip below when the top edge would leave the view.
+    tip.style.top = '0px';
+    var th = tip.offsetHeight || 0;
+    var top = r.top - th - 6;
+    if (top < 8) top = Math.min(vh - th - 8, r.bottom + 6);
+    tip.style.top = Math.max(8, Math.round(top)) + 'px';
+  }
   function zbHoverFill(card, id, row) {
     var list = card.querySelector('.' + MARKER + '-hov-list');
     if (!list) return;
     zbHoverData(id, function(data) {
       if (zbHoverCur !== id) return; // switched rows / closed meanwhile
+      // Read the skin at FILL time: a same-session sidebar\u2192tick upgrade can
+      // land while the fetch is in flight.
+      var isTurn = card.classList.contains(MARKER + '-hov-turn');
       list.textContent = '';
       // re-seat the sliding indicator (the wipe above detached it)
       var ind2 = document.createElement('div');
       ind2.id = MARKER + '-hover-ind';
       list.appendChild(ind2);
+      var finish = function () {
+        // The async fill can change the card's height (rows/hints); re-place
+        // immediately and once more after the browser settles the layout.
+        zbHoverReposition(card);
+        setTimeout(function () { zbHoverReposition(card); }, 0);
+      };
       if (!data) {
         // serve down / token stale / db unreadable: still useful \u2014 the row's
         // marquee carries the FULL untruncated title (tick anchors fall back
@@ -1525,12 +2612,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           var fb = document.createElement('div');
           fb.className = MARKER + '-hov-row';
           fb.textContent = zbHoverText(fbSrc);
+          fb.setAttribute('title', fb.textContent);
           list.appendChild(fb);
         }
         var hint = document.createElement('div');
         hint.className = MARKER + '-hov-hint';
         hint.textContent = '\u4F1A\u8BDD\u6982\u89C8\u670D\u52A1\u4E0D\u53EF\u7528(\u7F8E\u5316\u670D\u52A1\u672A\u8FD0\u884C)' + (fbSrc ? ',\u4EC5\u663E\u793A\u5B8C\u6574\u6807\u9898' : '');
         list.appendChild(hint);
+        finish();
         return;
       }
       var ps = data.prompts || [];
@@ -1539,18 +2628,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
         empty.className = MARKER + '-hov-hint';
         empty.textContent = '(\u8FD8\u6CA1\u6709\u7528\u6237\u63D0\u95EE)';
         list.appendChild(empty);
+        finish();
         return;
       }
       // \u53EF\u89C1\u884C\u6570 (sessionHoverMax) is a WINDOW HEIGHT, not a data cap: every
       // returned prompt stays in the list and older ones are reachable by
       // scrolling. The old implementation sliced to the newest N, so a long
       // session's overview silently lost all earlier questions (user report).
-      var cap = window.__zcodeBeautify ? Number(window.__zcodeBeautify.hoverMax) : NaN;
-      cap = Number.isFinite(cap) && cap >= 1 ? Math.min(60, Math.round(cap)) : 10;
-      // ~28px per single-line row; keep the card compact but tall enough for
-      // at least a few rows, and never taller than the CSS viewport guard.
-      var maxH = Math.max(72, Math.min(470, Math.round((window.innerHeight || 800) * 0.56), cap * 28));
-      list.style.maxHeight = maxH + 'px';
+      list.style.maxHeight = zbHoverWindowHeight(isTurn) + 'px';
       var frag = document.createDocumentFragment();
       var omitted = Math.max(0, Math.round(Number(data.omitted) || 0));
       if (omitted > 0) {
@@ -1564,14 +2649,33 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       for (var i = 0; i < ps.length; i++) {
         var r = document.createElement('div');
         r.className = MARKER + '-hov-row' + (i === ps.length - 1 ? ' ' + MARKER + '-hov-last' : '');
-        r.textContent = zbHoverText(ps[i].text);
+        var full = zbHoverText(ps[i].text);
+        r.textContent = full;
+        r.setAttribute('title', full);
+        // Turn-card rows are keyboard targets: Tab reaches them, Enter/Space
+        // activates the same jump as a click.
+        if (isTurn) {
+          r.setAttribute('role', 'button');
+          r.setAttribute('tabindex', '0');
+          r.setAttribute('aria-label', full);
+        }
         if (ps[i].mid) r.setAttribute('data-mid', ps[i].mid);
         frag.appendChild(r);
       }
       list.appendChild(frag);
-      // Newest sits at the bottom (image spec) \u2014 land the scroll there; the
-      // list is scrollable, so older prompts remain reachable above.
-      list.scrollTop = list.scrollHeight;
+      if (isTurn) {
+        var matched = zbHoverMarkTurn(card, zbHoverTurnMid, true);
+        if (!matched) list.scrollTop = list.scrollHeight;
+        if (zbHoverFocusOpen) {
+          zbHoverFocusOpen = false;
+          var focusRow = matched || list.querySelector('.' + MARKER + '-hov-row');
+          if (focusRow && focusRow.focus) focusRow.focus();
+        }
+      } else {
+        // Newest sits at the bottom (reference spec) \u2014 land the scroll there.
+        list.scrollTop = list.scrollHeight;
+      }
+      finish();
     });
   }
   // Place the card beside the anchor rect: to its right, flipping left when
@@ -1579,27 +2683,46 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // open path and the scroll-follow reposition.
   function zbHoverPlace(card, rc) {
     var vw = window.innerWidth, vh = window.innerHeight;
-    var cw = card.offsetWidth || 420, ch = card.offsetHeight || 200;
+    var turn = card.classList.contains(MARKER + '-hov-turn');
+    var cw = card.offsetWidth || (turn ? 400 : 420), ch = card.offsetHeight || 200;
+    // Turn preview: right of the tick, flipping left when the right edge runs
+    // out; both sides exhausted (narrow window) still clamps on-screen.
     var left = rc.right + 8;
-    if (left + cw > vw - 8) left = Math.max(8, rc.left - cw - 8);
+    if (left + cw > vw - 8) left = rc.left - cw - 8;
+    left = Math.max(8, Math.min(left, vw - 8 - cw));
     var top = rc.top - 6;
-    if (top + ch > vh - 8) top = Math.max(8, vh - 8 - ch);
+    if (top + ch > vh - 8) top = vh - 8 - ch;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - 8 - ch)));
     card.style.left = Math.round(left) + 'px';
     card.style.top = Math.round(top) + 'px';
   }
   function zbHoverOpen(row, id) {
     var rc = row.getBoundingClientRect();
     if (rc.width === 0 && rc.height === 0) return; // recycled/virtualized away
+    // zbHoverClose clears the shared slots; a keyboard-driven open must carry
+    // its focus intent across that reset so the matched row can take focus.
+    var focusOpen = zbHoverFocusOpen;
     zbHoverClose();
+    zbHoverFocusOpen = focusOpen;
     // Anchor the moved-check at the CURRENT rect (the schedule-time snapshot
     // may predate a tiny layout drift; only real movement should close).
     zbHoverRowEl = row;
     zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    var isTurn = !!zbHoverTurnOf(row);
     var card = document.createElement('div');
     card.id = MARKER + '-hover-card';
-    card.setAttribute('role', 'tooltip');
+    card.setAttribute('role', isTurn ? 'dialog' : 'tooltip');
+    // The redesigned skin is scoped to the conversation's turn ticks by this
+    // class; the sidebar rows keep the original flat card.
+    if (isTurn) {
+      card.classList.add(MARKER + '-hov-turn');
+      card.setAttribute('aria-label', '\u8F6E\u6B21\u6807\u9898');
+      zbHoverTurnMid = zbHoverTurnOf(row);
+    } else {
+      zbHoverTurnMid = '';
+    }
     // Reference design: a HEADLESS card \u2014 no title row, no meta line, just
-    // the right-aligned prompt list (the hovered row itself names the session).
+    // the prompt list (the hovered row/tick itself names the session).
     var list = document.createElement('div');
     list.className = MARKER + '-hov-list';
     card.appendChild(list);
@@ -1627,22 +2750,21 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       var bar = document.getElementById(MARKER + '-hover-ind');
       if (bar) bar.style.opacity = '0';
     });
-    // Click-to-jump (reference behavior): clicking a prompt row lands ON that
-    // prompt \u2014 not just on the session's tail \u2014 and the card STAYS OPEN (the
-    // user asked for it: keep reading / clicking other prompts after a jump;
-    // the card still closes via the normal paths \u2014 pointer leaves it, Esc,
-    // click elsewhere). ZCode's turn-navigator tick for a user message carries
-    // that message's id on data-turn-id, and the tick is itself a native
-    // button that scrolls the conversation to its turn; clicking the tick is
-    // the whole mechanism. For the OPEN conversation (tick anchor / selected
-    // row) that click is immediate; a DIFFERENT session opens first (sidebar
-    // row's native click \u2192 onSelectTask) and a short poll lands on the turn
-    // once its strip mounts. Delegated on the card so re-fills need no
-    // rebinding; hint rows carry no -hov-row and stay inert. Both ids are
-    // re-whitelisted before entering a selector.
-    card.addEventListener('click', function(e) {
-      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
-      if (!hit) return;
+    // Click/keyboard-to-jump (reference behavior): activating a prompt row
+    // lands ON that prompt \u2014 not just on the session's tail \u2014 and the card
+    // STAYS OPEN (the user asked for it: keep reading / clicking other
+    // prompts after a jump; the card still closes via the normal paths \u2014
+    // pointer leaves it, Esc, click elsewhere). ZCode's turn-navigator tick
+    // for a user message carries that message's id on data-turn-id, and the
+    // tick is itself a native button that scrolls the conversation to its
+    // turn; clicking the tick is the whole mechanism. For the OPEN
+    // conversation (tick anchor / selected row) that click is immediate; a
+    // DIFFERENT session opens first (sidebar row's native click \u2192
+    // onSelectTask) and a short poll lands on the turn once its strip mounts.
+    // Delegated on the card so re-fills need no rebinding; hint rows carry no
+    // -hov-row and stay inert. Both ids are re-whitelisted before entering a
+    // selector.
+    var jump = function(hit) {
       var mid = hit.getAttribute('data-mid') || '';
       if (!/^[A-Za-z0-9_-]{6,96}$/.test(id)) return;
       if (!/^msg_[A-Za-z0-9_-]{1,120}$/.test(mid)) mid = '';
@@ -1702,6 +2824,37 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           clicked++;
         }, 500);
       }
+    };
+    card.addEventListener('click', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) jump(hit);
+    });
+    // Keyboard parity: the turn card's rows are real tab stops; Enter/Space
+    // drives the same jump and keeps the card open.
+    card.addEventListener('keydown', function(e) {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (!hit) return;
+      e.preventDefault();
+      jump(hit);
+    });
+    // Keyboard focus can't rely on the native title tooltip; when a focused
+    // row is truncated, float the full text above/below it.
+    card.addEventListener('focusin', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) zbHoverTip(card, hit, true);
+    });
+    card.addEventListener('focusout', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) zbHoverTip(card, hit, false);
+    });
+    list.addEventListener('scroll', function() {
+      // Scrolling the list repositions (or retires) the focus bubble with the
+      // focused row; it must not simply vanish while the row keeps focus.
+      var focused = card.contains(document.activeElement)
+        ? document.activeElement.closest('.' + MARKER + '-hov-row')
+        : null;
+      zbHoverTip(card, focused, !!focused);
     });
     // Measure invisibly first (the CSS max-height caps it), then place.
     card.style.visibility = 'hidden';
@@ -1712,9 +2865,11 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverFill(card, id, row);
   }
   function zbHoverOnKey(e) {
+    if (e.key === 'Tab') zbHoverKeyNav = true;
     if (e.key === 'Escape') { clearTimeout(zbHoverTimer); zbHoverClose(); }
   }
   function zbHoverOnDown(e) {
+    zbHoverKeyNav = false;
     var card = zbHoverCardEl();
     if (card && card.contains(e.target)) return;
     clearTimeout(zbHoverTimer);
@@ -1748,6 +2903,68 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverPend = '';
     zbHoverRowEl = null;
   }
+  // Window resize while a card is open: recompute the row window and re-place
+  // so the card (and its scroll area) stay inside the viewport.
+  function zbHoverOnResize() {
+    var card = zbHoverCardEl();
+    if (!card || !zbHoverRowEl || !zbHoverRowEl.isConnected) return;
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (list) list.style.maxHeight = zbHoverWindowHeight(card.classList.contains(MARKER + '-hov-turn')) + 'px';
+    zbHoverTip(card, null, false);
+    zbHoverPlace(card, zbHoverRowEl.getBoundingClientRect());
+  }
+  // Keyboard route into the turn card: Tab reaches a tick \u2192 the card opens
+  // after the same 300ms, and the matched row takes focus when the data lands.
+  // Gated on the Tab modality so a mouse click that merely focuses the tick
+  // never steals focus into the card.
+  function zbHoverOnFocusIn(e) {
+    if (!zbHoverKeyNav) return;
+    var card = zbHoverCardEl();
+    if (card && e.target && card.contains(e.target)) { clearTimeout(zbHoverCloseTimer); return; }
+    var row = zbHoverRow(e.target);
+    if (!row) return;
+    var turnMid = zbHoverTurnOf(row);
+    if (!turnMid) return; // turn ticks only
+    var id = zbHoverSessionId(row);
+    if (!id) return;
+    clearTimeout(zbHoverCloseTimer);
+    if (zbHoverCur === id && card) {
+      zbHoverRetarget(card, row, turnMid);
+      var matched = card.querySelector('.' + MARKER + '-hov-match');
+      if (matched && matched.focus) matched.focus();
+      return;
+    }
+    if (zbHoverPend === id) {
+      zbHoverRowEl = row;
+      var rc0 = row.getBoundingClientRect();
+      zbHoverRectTop = rc0.top; zbHoverRectLeft = rc0.left;
+      return;
+    }
+    clearTimeout(zbHoverTimer);
+    zbHoverPend = id;
+    zbHoverRowEl = row;
+    var rc = row.getBoundingClientRect();
+    zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    zbHoverFocusOpen = true;
+    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(zbHoverRowEl, id); }, 300);
+  }
+  function zbHoverOnFocusOut(e) {
+    var card = zbHoverCardEl();
+    if (!card) {
+      // Pending keyboard open whose tick lost focus before the delay: cancel.
+      var pendingRow = zbHoverRow(e.target);
+      if (pendingRow && zbHoverPend && e.relatedTarget !== pendingRow) {
+        clearTimeout(zbHoverTimer);
+        zbHoverPend = '';
+        zbHoverRowEl = null;
+        zbHoverFocusOpen = false;
+      }
+      return;
+    }
+    var to = e.relatedTarget;
+    if (to && (card.contains(to) || zbHoverRow(to))) return;
+    zbHoverScheduleClose();
+  }
   function zbHoverUnbind() {
     var s = window.__zcodeBeautify;
     if (s && s.hoverListeners) {
@@ -1757,6 +2974,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       document.removeEventListener('pointerdown', s.hoverListeners[3], true);
       document.removeEventListener('scroll', s.hoverListeners[4], true);
       s.hoverListeners = null;
+    }
+    if (s) {
+      if (s.hoverFocusIn) document.removeEventListener('focusin', s.hoverFocusIn, true);
+      if (s.hoverFocusOut) document.removeEventListener('focusout', s.hoverFocusOut, true);
+      if (s.hoverResize) window.removeEventListener('resize', s.hoverResize);
+      s.hoverFocusIn = null;
+      s.hoverFocusOut = null;
+      s.hoverResize = null;
     }
   }
   function zbHoverClean() {
@@ -1839,7 +3064,51 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       + 'background:var(--color-foreground,#e9e9f0);border-radius:1px;opacity:0;pointer-events:none;'
       + 'transition:top .14s ease-out,width .14s ease-out,opacity .12s ease-out}'
       + '.' + MARKER + '-hov-hint{padding:5px 2px 3px 18px;text-align:left;font-size:11.5px;'
-      + 'color:var(--color-foreground-subtle,#8a8a96)}';
+      + 'color:var(--color-foreground-subtle,#8a8a96)}'
+      // --- turn-tick preview: scoped to the ticks' card class ---------------
+      // The redesigned surface: a host-popover panel (light/dark/contrast all
+      // follow the theme tokens), fine border + soft shadow, 400px window,
+      // 34px rows, a narrow accent bar + faint tint on the tick's own turn.
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn{width:min(400px,calc(100vw - 16px));'
+      + 'background:var(--color-popover,var(--color-menu,#1e1e27));'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#e7e7ee));'
+      + 'border:1px solid var(--color-popover-border,var(--color-border,rgba(127,127,127,.28)));'
+      + 'border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.24);'
+      + 'font-size:13px;line-height:1.5;padding:6px 0;max-height:calc(100vh - 16px);'
+      + 'display:flex;flex-direction:column;overflow:hidden}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-list{padding:2px 6px 4px;'
+      + 'min-height:0;overscroll-behavior:contain}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row{height:34px;min-height:34px;'
+      + 'line-height:34px;padding:0 12px;display:block;border-radius:7px;'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#1c1814));'
+      + 'transition:background .12s ease-out,color .12s ease-out}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row::before{content:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row:hover{'
+      + 'background:color-mix(in srgb,var(--color-foreground,#888) 8%,transparent);'
+      + 'color:var(--color-foreground,#1c1814)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row:focus-visible{'
+      + 'outline:2px solid color-mix(in srgb,var(--color-primary,#3b5bdb) 72%,transparent);outline-offset:-2px;'
+      + 'background:color-mix(in srgb,var(--color-primary,#3b5bdb) 9%,transparent)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-match{'
+      + 'background:color-mix(in srgb,var(--color-primary,#3b5bdb) 10%,transparent);'
+      + 'box-shadow:inset 3px 0 0 var(--color-primary,#3b5bdb)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-last{font-weight:600;'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#1c1814))}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-last::after{content:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-hint{padding:6px 12px;'
+      + 'font-size:12px;color:var(--color-foreground-subtle,#8a8a96)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn #' + MARKER + '-hover-ind{display:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-list::-webkit-scrollbar-thumb{'
+      + 'background:color-mix(in srgb,var(--color-foreground,#888) 22%,transparent)}'
+      // keyboard-focus full-title bubble (hover relies on the row's title attr)
+      + '.' + MARKER + '-hov-tip{position:fixed;z-index:61;width:max-content;'
+      + 'max-width:min(360px,calc(100vw - 16px));max-height:min(240px,calc(100vh - 32px));overflow:hidden;'
+      + 'padding:6px 9px;border-radius:8px;'
+      + 'background:var(--color-popover,var(--color-menu,#1e1e27));'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#e7e7ee));'
+      + 'border:1px solid var(--color-popover-border,var(--color-border,rgba(127,127,127,.28)));'
+      + 'box-shadow:0 8px 24px rgba(0,0,0,.24);font-size:12px;line-height:1.5;'
+      + 'white-space:normal;word-break:break-word;pointer-events:none}';
     // NOTE: deliberately NO prefers-reduced-motion opt-out here. Measured on
     // the user's machine: the OS ships animations OFF (the media query
     // matches), and honoring it silently swallowed every motion this card
@@ -1854,8 +3123,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     document.addEventListener('keydown', zbHoverOnKey, true);
     document.addEventListener('pointerdown', zbHoverOnDown, true);
     document.addEventListener('scroll', zbHoverOnScroll, true);
+    document.addEventListener('focusin', zbHoverOnFocusIn, true);
+    document.addEventListener('focusout', zbHoverOnFocusOut, true);
+    window.addEventListener('resize', zbHoverOnResize);
     s.hoverTeardown = zbHoverClean;
     s.hoverListeners = [zbHoverOver, zbHoverOut, zbHoverOnKey, zbHoverOnDown, zbHoverOnScroll];
+    s.hoverFocusIn = zbHoverOnFocusIn;
+    s.hoverFocusOut = zbHoverOnFocusOut;
+    s.hoverResize = zbHoverOnResize;
   }
   // The duration span is a direct child of the loading row (verified in
   // ZCode's bundle: aria-hidden + font-mono next to the zcode-loading-label).
@@ -3476,6 +4751,9 @@ function buildResetScript(marker = "zcode-beautify", opts = {}) {
   document.getElementById(${JSON.stringify(marker)} + '-spinner-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-load-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-list-style')?.remove();
+  // Prism \u4E3B\u9898 teardown: stop the glow rAF, timers/observers, caret overlay,
+  // ripples and every data-zb-prism-* attribute.
+  try { window.__zbPrismEngine?.destroy?.(); } catch (e) {}
   document.querySelectorAll('.' + ${JSON.stringify(marker)} + '-ld-grid').forEach(function(n){n.remove()});
   // \u4F1A\u8BDD\u5217\u8868\u5206\u9875 teardown: toolbars, container attrs and the inline row hides.
   document.querySelectorAll('[data-zb-list-bar]').forEach(function(n){n.remove()});
@@ -3591,6 +4869,7 @@ var init_cdp = __esm({
   "dist/core/cdp.js"() {
     "use strict";
     init_bubbleRecipes();
+    init_prism();
     init_target();
     init_startupProbe();
     CdpError = class extends Error {
@@ -5214,13 +6493,13 @@ var init_tinycolor = __esm({
       var rgb1 = tinycolor(color1).toRgb();
       var rgb2 = tinycolor(color2).toRgb();
       var p2 = amount / 100;
-      var rgba = {
+      var rgba2 = {
         r: (rgb2.r - rgb1.r) * p2 + rgb1.r,
         g: (rgb2.g - rgb1.g) * p2 + rgb1.g,
         b: (rgb2.b - rgb1.b) * p2 + rgb1.b,
         a: (rgb2.a - rgb1.a) * p2 + rgb1.a
       };
-      return tinycolor(rgba);
+      return tinycolor(rgba2);
     };
     tinycolor.readability = function(color1, color2) {
       var c1 = tinycolor(color1);
@@ -5512,17 +6791,17 @@ function intToRGBA(i2) {
   if (typeof i2 !== "number") {
     throw new Error("i must be a number");
   }
-  const rgba = {
+  const rgba2 = {
     r: 0,
     g: 0,
     b: 0,
     a: 0
   };
-  rgba.r = Math.floor(i2 / Math.pow(256, 3));
-  rgba.g = Math.floor((i2 - rgba.r * Math.pow(256, 3)) / Math.pow(256, 2));
-  rgba.b = Math.floor((i2 - rgba.r * Math.pow(256, 3) - rgba.g * Math.pow(256, 2)) / Math.pow(256, 1));
-  rgba.a = Math.floor((i2 - rgba.r * Math.pow(256, 3) - rgba.g * Math.pow(256, 2) - rgba.b * Math.pow(256, 1)) / Math.pow(256, 0));
-  return rgba;
+  rgba2.r = Math.floor(i2 / Math.pow(256, 3));
+  rgba2.g = Math.floor((i2 - rgba2.r * Math.pow(256, 3)) / Math.pow(256, 2));
+  rgba2.b = Math.floor((i2 - rgba2.r * Math.pow(256, 3) - rgba2.g * Math.pow(256, 2)) / Math.pow(256, 1));
+  rgba2.a = Math.floor((i2 - rgba2.r * Math.pow(256, 3) - rgba2.g * Math.pow(256, 2) - rgba2.b * Math.pow(256, 1)) / Math.pow(256, 0));
+  return rgba2;
 }
 function colorDiff(rgba1, rgba2) {
   const sq = (n2) => Math.pow(n2, 2);
@@ -6264,12 +7543,12 @@ var require_bitmapimage = __commonJS({
        * @param {number} rgba Color with which to fill image, expressed as a singlenumber in the form 0xRRGGBBAA, where AA is 0x00 for transparent and any other value for opaque.
        * @return {BitmapImage} The present image to allow for chaining.
        */
-      fillRGBA(rgba) {
+      fillRGBA(rgba2) {
         const buf = this.bitmap.data;
         const bufByteWidth = this.bitmap.height * 4;
         let bi = 0;
         while (bi < bufByteWidth) {
-          buf.writeUInt32BE(rgba, bi);
+          buf.writeUInt32BE(rgba2, bi);
           bi += 4;
         }
         while (bi < buf.length) {
@@ -13647,38 +14926,38 @@ var require_bitpacker = __commonJS({
       }
       for (let y2 = 0; y2 < height; y2++) {
         for (let x2 = 0; x2 < width; x2++) {
-          let rgba = getRGBA(data, inIndex);
+          let rgba2 = getRGBA(data, inIndex);
           switch (options.colorType) {
             case constants2.COLORTYPE_COLOR_ALPHA:
             case constants2.COLORTYPE_COLOR:
               if (options.bitDepth === 8) {
-                outData[outIndex] = rgba.red;
-                outData[outIndex + 1] = rgba.green;
-                outData[outIndex + 2] = rgba.blue;
+                outData[outIndex] = rgba2.red;
+                outData[outIndex + 1] = rgba2.green;
+                outData[outIndex + 2] = rgba2.blue;
                 if (outHasAlpha) {
-                  outData[outIndex + 3] = rgba.alpha;
+                  outData[outIndex + 3] = rgba2.alpha;
                 }
               } else {
-                outData.writeUInt16BE(rgba.red, outIndex);
-                outData.writeUInt16BE(rgba.green, outIndex + 2);
-                outData.writeUInt16BE(rgba.blue, outIndex + 4);
+                outData.writeUInt16BE(rgba2.red, outIndex);
+                outData.writeUInt16BE(rgba2.green, outIndex + 2);
+                outData.writeUInt16BE(rgba2.blue, outIndex + 4);
                 if (outHasAlpha) {
-                  outData.writeUInt16BE(rgba.alpha, outIndex + 6);
+                  outData.writeUInt16BE(rgba2.alpha, outIndex + 6);
                 }
               }
               break;
             case constants2.COLORTYPE_ALPHA:
             case constants2.COLORTYPE_GRAYSCALE: {
-              let grayscale = (rgba.red + rgba.green + rgba.blue) / 3;
+              let grayscale = (rgba2.red + rgba2.green + rgba2.blue) / 3;
               if (options.bitDepth === 8) {
                 outData[outIndex] = grayscale;
                 if (outHasAlpha) {
-                  outData[outIndex + 1] = rgba.alpha;
+                  outData[outIndex + 1] = rgba2.alpha;
                 }
               } else {
                 outData.writeUInt16BE(grayscale, outIndex);
                 if (outHasAlpha) {
-                  outData.writeUInt16BE(rgba.alpha, outIndex + 2);
+                  outData.writeUInt16BE(rgba2.alpha, outIndex + 2);
                 }
               }
               break;
@@ -19642,7 +20921,7 @@ var require_UTIF = __commonJS({
           }
           UTIF2.JpegDecoder = ak;
         })();
-        UTIF2.encodeImage = function(rgba, w, h, metadata) {
+        UTIF2.encodeImage = function(rgba2, w, h, metadata) {
           var idf = {
             "t256": [w],
             "t257": [h],
@@ -19667,7 +20946,7 @@ var require_UTIF = __commonJS({
           };
           if (metadata) for (var i2 in metadata) idf[i2] = metadata[i2];
           var prfx = new Uint8Array(UTIF2.encode([idf]));
-          var img = new Uint8Array(rgba);
+          var img = new Uint8Array(rgba2);
           var data = new Uint8Array(1e3 + w * h * 4);
           for (var i2 = 0; i2 < prfx.length; i2++) data[i2] = prfx[i2];
           for (var i2 = 0; i2 < img.length; i2++) data[1e3 + i2] = img[i2];
@@ -21584,12 +22863,12 @@ var require_UTIF = __commonJS({
             }
           }
           UTIF2.decodeImage(buff, page, ifds);
-          var rgba = UTIF2.toRGBA8(page), w = page.width, h = page.height;
+          var rgba2 = UTIF2.toRGBA8(page), w = page.width, h = page.height;
           var cnv = document.createElement("canvas");
           cnv.width = w;
           cnv.height = h;
           var ctx = cnv.getContext("2d");
-          var imgd = new ImageData(new Uint8ClampedArray(rgba.buffer), w, h);
+          var imgd = new ImageData(new Uint8ClampedArray(rgba2.buffer), w, h);
           ctx.putImageData(imgd, 0, 0);
           return cnv.toDataURL();
         };
@@ -22276,9 +23555,9 @@ function tiff() {
       ifds.forEach((ifd) => {
         import_utif2.default.decodeImage(data, ifd);
       });
-      const rgba = import_utif2.default.toRGBA8(page);
+      const rgba2 = import_utif2.default.toRGBA8(page);
       return {
-        data: Buffer.from(rgba),
+        data: Buffer.from(rgba2),
         width: getDimensionValue(page.t256),
         height: getDimensionValue(page.t257)
       };
@@ -113519,7 +114798,7 @@ var VERSION, REPO_URL, FORK_URL, AUTHOR, LICENSE;
 var init_version = __esm({
   "dist/version.js"() {
     "use strict";
-    VERSION = "6.4.2";
+    VERSION = "6.5.0";
     REPO_URL = "https://github.com/Logocceai/zcode-beautify";
     FORK_URL = "https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine";
     AUTHOR = "Mc-GrowlR";
@@ -113885,6 +115164,9 @@ function buildPayload(config, assets, mediaToken2 = "") {
   const tok = mediaToken2 ? (u2) => `${u2}?t=${mediaToken2}` : (u2) => u2;
   const app = target();
   const chatUi = app.supportsChatUi;
+  const prism = app.tokens === "wb" ? normalizePrism(void 0) : normalizePrism(config.prism);
+  const prismOn = prism.enabled;
+  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (config.sceneVideoUrl || assets || config.wallpaperPath && fs5.existsSync(config.wallpaperPath)));
   const resolved = config.fit === "smart" ? assets?.focus.fit ?? "cover" : config.fit === "contain" ? "contain" : "cover";
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
@@ -113951,7 +115233,7 @@ ${rootSelector} { background: transparent !important; }
   mask-position: 0 0, 0 var(--zb-queue-wrap-y), 100% var(--zb-queue-wrap-y);
   mask-repeat: no-repeat;
 }`);
-  if (assets) {
+  if (assets && !prismOn) {
     if (config.monet) {
       parts.push(buildVariableOverrides(assets.theme, {
         dim: config.dim,
@@ -113964,6 +115246,9 @@ ${rootSelector} { background: transparent !important; }
   const componentLook = app.tokens === "wb" ? normalizeComponentLook(config.componentLook) : normalizeComponentLook(void 0);
   if (app.tokens === "wb" && componentLook.enabled) {
     parts.push(workbuddyComponentCss(componentLook));
+  }
+  if (prismOn) {
+    parts.push(buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim }));
   }
   let wallpaperDataUri;
   if (!config.sceneVideoUrl && config.wallpaperVisible) {
@@ -114010,6 +115295,7 @@ ${rootSelector} { background: transparent !important; }
     chatLook,
     bubbleLook: chatUi ? normalizeBubbleLook(config.bubbleLook) : normalizeBubbleLook(void 0),
     componentLook,
+    prism,
     taskSpinnerLook: chatUi ? spinnerLook : normalizeTaskSpinnerLook(void 0),
     chatLoadLook: chatUi ? chatLoadLook : normalizeChatLoadLook(void 0),
     // 会话列表分页: ZCode-only (the virtual-project-tasks list does not exist
@@ -114103,6 +115389,7 @@ var init_inject = __esm({
     init_componentLook();
     init_monet();
     init_tokens();
+    init_prism();
     init_target();
     init_launch();
     init_bubbleLook();
@@ -115406,7 +116693,10 @@ function baseConfig(opts, stored) {
     // 会话列表分页 merges the same way (initial/step/collapse).
     listPaging: normalizeListPaging(opts.listPaging ? { ...stored.listPaging, ...opts.listPaging } : stored.listPaging),
     // 设置按钮 merges the same way (mode/image/size).
-    fabLook: normalizeFabLook(opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook)
+    fabLook: normalizeFabLook(opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook),
+    // Prism 主题: partial patches merge over the stored object (one slider or
+    // palette swatch must not reset the rest), then normalize once.
+    prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism
   };
 }
 async function applySceneWallpaper(scenePath, opts = {}) {
@@ -115449,7 +116739,18 @@ async function isServeAlive(apiPort) {
 async function resetAppearance(port) {
   const stored = loadConfig();
   await resetZCode(port ?? stored.port ?? DEFAULT_CONFIG.port);
-  saveConfig({ ...stored, wallpaperPath: void 0, mediaType: void 0, sceneHash: void 0, sceneVideoUrl: void 0 });
+  if (stored.wallpaperPath && fs10.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
+    fs10.mkdirSync(dataDir(), { recursive: true });
+    fs10.writeFileSync(path10.join(dataDir(), "config.backup.json"), JSON.stringify(stored));
+  }
+  saveConfig({
+    ...stored,
+    wallpaperPath: void 0,
+    mediaType: void 0,
+    sceneHash: void 0,
+    sceneVideoUrl: void 0,
+    prism: stored.prism ? { ...normalizePrism(stored.prism), enabled: false } : void 0
+  });
   return 0;
 }
 async function buildPayloadFromConfig(config) {
@@ -115478,6 +116779,7 @@ var init_session = __esm({
     "use strict";
     init_inject();
     init_launch();
+    init_prism();
     init_target();
     init_wallpaperType();
     init_scenePipeline();
@@ -116724,6 +118026,59 @@ var init_overlay = __esm({
   }
 });
 
+// dist/panel/classicPanelCss.js
+var CLASSIC_PANEL_CSS;
+var init_classicPanelCss = __esm({
+  "dist/panel/classicPanelCss.js"() {
+    "use strict";
+    CLASSIC_PANEL_CSS = String.raw`#zcode-beautify-panel-root, #zcode-beautify-panel-root * { box-sizing: border-box; font-family: system-ui, sans-serif; }#zcode-beautify-panel-root { position: fixed; inset: auto; z-index: 2147483647; font-size: 12px; color: #e8e8ea; }#zb-fab { position: fixed; right: 18px; bottom: 18px; width: 34px; height: 34px; border-radius: 50%; background: rgba(32,32,38,.78); border: 1px solid rgba(255,255,255,.12); cursor: pointer; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(10px); box-shadow: 0 2px 12px rgba(0,0,0,.35); user-select: none; font-size: 15px; line-height: 1; }#zb-fab:hover { background: rgba(52,52,60,.85); }#zb-panel { position: fixed; right: 18px; bottom: var(--zb-fab-panel-bottom, 60px); width: min(680px, calc(100vw - 36px)); height: min(620px, calc(100vh - 68px)); display: flex; flex-direction: column; padding: 0; background: rgba(22,22,28,.92); border: 1px solid rgba(255,255,255,.12); border-radius: 14px; backdrop-filter: blur(22px); box-shadow: 0 12px 44px rgba(0,0,0,.5); user-select: none; overflow: hidden; }#zb-panel[hidden] { display: none; }#zb-head { flex: none; height: 40px; padding: 0 8px 0 16px; font-weight: 600; font-size: 13px; cursor: move; border-bottom: 1px solid rgba(255,255,255,.09); display: flex; justify-content: space-between; align-items: center; }#zb-head .zb-head-sub { font-weight: 400; font-size: 11px; opacity: .5; margin-left: 8px; }#zb-close { width: 28px; height: 28px; border-radius: 7px; background: none; border: none; color: inherit; opacity: .55; font-size: 14px; line-height: 1; cursor: pointer; }#zb-close:hover { opacity: 1; background: rgba(255,255,255,.1); }#zb-mid { flex: 1; min-height: 0; display: flex; }#zb-side { flex: none; width: 158px; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px; background: rgba(0,0,0,.2); border-right: 1px solid rgba(255,255,255,.07); }#zb-side-brand { display: flex; align-items: center; gap: 7px; padding: 0 4px; font-size: 15px; font-weight: 700; color: #9db8ff; }#zb-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); }#zb-search input { flex: 1; min-width: 0; background: none; border: none; outline: none; color: inherit; font-size: 12px; padding: 0; }#zb-search input::placeholder { color: rgba(255,255,255,.35); }#zb-search .zb-search-ico { opacity: .45; font-size: 11px; flex: none; }#zb-tabs { display: flex; flex-direction: column; gap: 2px; flex: 1; }#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 8px 10px; border-radius: 8px; cursor: pointer; background: none; border: none; color: inherit; font-size: 12.5px; opacity: .75; transition: background .12s ease, opacity .12s ease; }.zb-tab:hover { background: rgba(255,255,255,.07); opacity: 1; }.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 14px; }.zb-tab[data-active="1"] { background: rgba(122,162,247,.16); opacity: 1; color: #dbe6ff; font-weight: 600; }.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -10px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: #7aa2f7; }#zb-tab-main.zb-pane-in, #zb-tab-look.zb-pane-in, #zb-tab-chat.zb-pane-in, #zb-tab-components.zb-pane-in, #zb-tab-sched.zb-pane-in, #zb-tab-settings.zb-pane-in, #zb-tab-about.zb-pane-in { animation: zb-pane-in 150ms ease; }@keyframes zb-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }#zb-body { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 16px; display: flex; flex-direction: column; }#zb-body::-webkit-scrollbar { width: 5px; }#zb-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }.zb-block { margin-bottom: 14px; }[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { margin-bottom: 0; }[id^="zb-tab-"]:not([hidden]) { flex: 1; display: flex; flex-direction: column; }[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { flex: 1; display: flex; flex-direction: column; }[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-wrap { flex: 1; }[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-inner { display: flex; flex-direction: column; flex: 1; }[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-card:last-child { flex: 1; }.zb-block-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; opacity: .55; margin: 0 2px 7px; }.zb-block-title .zb-fold { margin-left: auto; }.zb-sub-title { font-size: 11px; opacity: .45; margin: 0 2px 6px; }.zb-ab-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 0 16px; }.zb-ab-hero .zb-ab-logo { font-size: 38px; line-height: 1; filter: saturate(1.2); }.zb-ab-hero .zb-ab-name { font-size: 16px; font-weight: 700; letter-spacing: .3px; }.zb-ab-hero .zb-ab-ver { font-size: 11px; padding: 2px 10px; border-radius: 999px; background: rgba(122,162,247,.16); border: 1px solid rgba(122,162,247,.4); color: #dbe6ff; }.zb-ab-hero .zb-ab-tag { font-size: 11px; opacity: .55; text-align: center; }.zb-set .zb-set-val { font-size: 12px; opacity: .75; text-align: right; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.zb-ab-repo { flex-wrap: wrap; row-gap: 5px; }.zb-ab-repo .zb-set-main { flex: 1 1 100%; }.zb-ab-repo .zb-ctrl { flex: 1 1 100%; min-width: 0; justify-content: flex-end; }.zb-ab-repo .zb-set-val { flex: 1 1 auto; min-width: 0; max-width: none; text-align: left; font-size: 11.5px; letter-spacing: .2px; }.zb-ab-tips { font-size: 11.5px; line-height: 1.9; opacity: .8; padding: 10px 0; user-select: text; }.zb-ab-tips b { font-weight: 600; opacity: 1; }#zb-bubble-win { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; }#zb-bubble-win[hidden] { display: none; }#zb-bubble-win-mask { position: absolute; inset: 0; background: rgba(0,0,0,.45); backdrop-filter: blur(2px); }#zb-bubble-win-card { position: relative; width: min(600px, calc(100vw - 48px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; overflow-y: auto; background: rgba(22,22,28,.97); border: 1px solid rgba(255,255,255,.14); border-radius: 14px; padding: 14px 16px; box-shadow: 0 16px 56px rgba(0,0,0,.55); user-select: none; }#zb-bubble-win-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; margin-bottom: 8px; }#zb-bubble-win-close { width: 28px; height: 28px; border-radius: 7px; background: none; border: none; color: inherit; opacity: .55; font-size: 14px; line-height: 1; cursor: pointer; }#zb-bubble-win-close:hover { opacity: 1; background: rgba(255,255,255,.1); }.zb-win-sec { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; margin: 12px 0 7px; }.zb-win-sec .zb-win-sec-sub { font-weight: 400; font-size: 11px; opacity: .5; }.zb-win-sec .zb-win-mode { margin-left: auto; font-size: 11px; font-weight: 500; padding: 2px 9px; border-radius: 999px; background: rgba(122,162,247,.16); border: 1px solid rgba(122,162,247,.4); color: #dbe6ff; }.zb-wrow { display: flex; align-items: center; gap: 10px; padding: 4px 0; }.zb-wrow > span:first-child { flex: none; width: 62px; font-size: 12px; opacity: .85; }.zb-wrow input[type=range] { flex: 1; min-width: 60px; accent-color: #7aa2f7; height: 18px; margin: 0; cursor: pointer; }.zb-wrow .zb-val { flex: none; min-width: 46px; text-align: right; font-size: 11.5px; opacity: .8; font-variant-numeric: tabular-nums; }.zb-wrow .zb-wrow-sub { flex: 1; text-align: right; font-size: 11px; opacity: .45; }#zb-bubble-css-gate { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 8px; border-radius: 8px; background: rgba(255,255,255,.05); border: 1px dashed rgba(255,255,255,.22); font-size: 11.5px; opacity: .9; }#zb-bubble-css-gate[hidden] { display: none; }#zb-bubble-css-gate .zb-btn { margin-left: auto; flex: none; }.zb-win-foot { font-size: 11px; opacity: .45; text-align: center; margin-top: 8px; }#zb-bubble-win-card #zb-bubble-pv-frame { display: block; width: 100%; height: 150px; border: none; border-radius: 8px; background: transparent; margin-bottom: 2px; }#zb-bubble-win-card .zb-actions { padding: 10px 0 0; justify-content: flex-end; }#zb-bubble-css { display: block; width: 100%; min-height: 150px; resize: vertical; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.35); color: #dce4f5; font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: 11.5px; line-height: 1.55; outline: none; user-select: text; white-space: pre; }#zb-bubble-css:focus { border-color: rgba(122,162,247,.6); }#zb-bubble-style-name-row[hidden], #zb-bubble-style-chips[hidden] { display: none; }#zb-bubble-style-name { flex: 1; min-width: 0; padding: 5px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: rgba(0,0,0,.35); color: #dce4f5; font-size: 12px; outline: none; user-select: text; }#zb-bubble-style-name:focus { border-color: rgba(122,162,247,.6); }#zb-bubble-style-name::placeholder { color: rgba(255,255,255,.35); }#zb-bubble-style-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }.zb-style-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; border-radius: 999px; background: rgba(122,162,247,.14); border: 1px solid rgba(122,162,247,.4); color: #dbe6ff; font-size: 11.5px; cursor: pointer; user-select: none; }.zb-style-chip:hover { background: rgba(122,162,247,.28); }.zb-style-chip .zb-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.zb-style-chip .zb-chip-del { flex: none; width: 14px; height: 14px; line-height: 13px; text-align: center; border-radius: 50%; font-size: 10px; opacity: .5; }.zb-style-chip .zb-chip-del:hover { opacity: 1; background: rgba(255,255,255,.2); }#zb-chlog-win { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; }#zb-chlog-win[hidden] { display: none; }#zb-chlog-win-mask { position: absolute; inset: 0; background: rgba(0,0,0,.45); backdrop-filter: blur(2px); }#zb-chlog-win-card { position: relative; width: min(680px, calc(100vw - 48px)); height: min(72vh, 640px); display: flex; flex-direction: column; background: rgba(22,22,28,.97); border: 1px solid rgba(255,255,255,.14); border-radius: 14px; box-shadow: 0 16px 56px rgba(0,0,0,.55); }#zb-chlog-win-head { display: flex; align-items: center; gap: 8px; padding: 13px 16px 11px; font-size: 13px; font-weight: 600; border-bottom: 1px solid rgba(255,255,255,.08); flex: none; }#zb-chlog-win-sub { font-weight: 400; font-size: 11px; opacity: .5; margin-left: auto; }#zb-chlog-win-close { flex: none; width: 28px; height: 28px; border-radius: 7px; background: none; border: none; color: inherit; opacity: .55; font-size: 14px; line-height: 1; cursor: pointer; }#zb-chlog-win-close:hover { opacity: 1; background: rgba(255,255,255,.1); }#zb-chlog-body { flex: 1; overflow-y: auto; padding: 12px 22px 18px; font-size: 13px; line-height: 1.9; color: #dce4f5; user-select: text; }.zb-chlog-empty { text-align: center; opacity: .55; padding: 40px 12px; font-size: 12px; }.zb-chlog-md h1 { font-size: 15px; margin: 4px 0 6px; }.zb-chlog-md h2 { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; font-size: 14px; margin: 28px 0 8px; padding-bottom: 7px; border-bottom: 1px solid rgba(255,255,255,.12); }.zb-chlog-md h2:first-of-type { margin-top: 6px; }.zb-chlog-md h2.zb-chlog-h2p { display: block; font-size: 13px; font-weight: 600; opacity: .85; margin: 22px 0 6px; padding-bottom: 0; border-bottom: none; }#zcode-beautify-panel-root .zb-chlog-md h2 > span:first-child { font-family: ui-monospace, Consolas, "Courier New", monospace; font-weight: 600; letter-spacing: .4px; color: #8fb7ff; }.zb-chlog-md .zb-chlog-vt { font-weight: 400; font-size: 12.5px; opacity: .62; }.zb-chlog-md .zb-chlog-cur { flex: none; align-self: center; font-size: 10.5px; font-weight: 500; padding: 1.5px 9px; border-radius: 999px; background: rgba(122,162,247,.24); border: 1px solid rgba(122,162,247,.55); color: #dbe6ff; }.zb-chlog-md blockquote { margin: 10px 0 12px; padding: 8px 14px; font-size: 12.5px; line-height: 1.95; opacity: .9; border-left: 3px solid rgba(122,162,247,.45); background: rgba(122,162,247,.07); border-radius: 0 8px 8px 0; }.zb-chlog-md ul { margin: 6px 0 12px; padding-left: 21px; list-style: disc outside; }.zb-chlog-md li { display: list-item; margin: 8px 0; padding-left: 2px; }.zb-chlog-md li::marker { color: rgba(143,183,255,.8); }.zb-chlog-md li.zb-chlog-li2 { margin: 5px 0 5px 8px; list-style: circle; opacity: .94; }.zb-chlog-md p { margin: 6px 0; }.zb-chlog-md b { font-weight: 600; color: #f2f5fc; }#zcode-beautify-panel-root .zb-chlog-md code { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: 11.5px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.08); border-radius: 4px; padding: 1px 5px; }.zb-chlog-md .zb-chlog-tail { margin: 28px 0 2px; padding-top: 12px; font-size: 11.5px; opacity: .5; text-align: center; border-top: 1px solid rgba(255,255,255,.1); }.zb-card { background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 2px 14px; }.zb-card .zb-set:last-child, .zb-card .zb-actions:last-child, .zb-card .zb-import-row:last-child { padding-bottom: 10px; }.zb-collapsible .zb-block-title { cursor: pointer; user-select: none; }.zb-collapse-wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .18s ease; }.zb-collapse-wrap > .zb-collapse-inner { overflow: hidden; min-height: 0; }.zb-collapsed .zb-collapse-wrap { grid-template-rows: 0fr; }.zb-collapsed .zb-card { border-color: transparent; background: none; padding-top: 0; padding-bottom: 0; }.zb-fold { width: 20px; height: 17px; border-radius: 5px; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; color: inherit; flex: none; transition: transform .15s ease, background .15s ease, border-color .15s ease; }.zb-collapsible .zb-block-title:hover .zb-fold { background: rgba(122,162,247,.35); border-color: rgba(122,162,247,.6); }.zb-collapsed .zb-fold { transform: rotate(-90deg); background: rgba(122,162,247,.5); border-color: rgba(122,162,247,.9); color: #d6e2ff; }.zb-set { display: flex; align-items: center; gap: 12px; padding: 9px 0; }.zb-set + .zb-set, .zb-set + .zb-sched-mode, .zb-sched-mode + .zb-set { border-top: 1px solid rgba(255,255,255,.06); }.zb-set-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }.zb-set-name { font-size: 12.5px; }.zb-set-sub { font-size: 11px; opacity: .5; line-height: 1.45; }.zb-set.zb-set-child { position: relative; margin-left: 14px; padding: 3px 0 7px 18px; border-top: 0; }.zb-set.zb-set-child::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-left: 1px solid rgba(122,162,247,.32); }.zb-set.zb-child-first::before { top: -8px; }.zb-set.zb-child-last::before { bottom: 50%; }.zb-set.zb-set-child::after { content: ""; position: absolute; left: 0; top: 50%; width: 10px; border-bottom: 1px solid rgba(122,162,247,.32); }.zb-set.zb-set-child .zb-set-name { font-size: 11.5px; color: rgba(232,232,234,.86); }.zb-set.zb-set-child .zb-set-sub { font-size: 10.5px; opacity: .42; }.zb-ctrl { flex: none; display: flex; align-items: center; gap: 8px; }.zb-sw { display: inline-flex; align-items: center; cursor: pointer; flex: none; }.zb-sw input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22); position: relative; cursor: pointer; outline: none; transition: background .15s ease, border-color .15s ease; }.zb-sw input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #cfd3dc; transition: transform .15s ease, background .15s ease; }.zb-sw input[type=checkbox]:checked { background: rgba(122,162,247,.85); border-color: rgba(122,162,247,.9); }.zb-sw input[type=checkbox]:checked::after { transform: translateX(14px); background: #fff; }#zb-panel input[type=range] { width: 100%; accent-color: #7aa2f7; height: 18px; margin: 0; cursor: pointer; }.zb-slide input[type=range] { flex: 1; min-width: 60px; width: auto; }.zb-set .zb-val { flex: none; min-width: 48px; text-align: right; font-size: 11.5px; opacity: .8; font-variant-numeric: tabular-nums; }.zb-set select, .zb-sched-mode select, .zb-sched-plan select, .zb-sched-row select { padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px; outline: none; color-scheme: dark; cursor: pointer; }.zb-set input[type=time], .zb-sched-mode input[type=time], .zb-set input[type=number], .zb-sched-mode input[type=number] { padding: 4px 6px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px; outline: none; color-scheme: dark; }.zb-set input[type=time] { width: 80px; }.zb-set input[type=number] { width: 56px; }select.zb-dd-src { display: none !important; }.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; outline: none; flex: 0 1 auto; transition: border-color .12s ease, background .12s ease; }.zb-dd:hover, .zb-dd:focus-visible { border-color: rgba(122,162,247,.55); background: rgba(0,0,0,.38); }.zb-dd[aria-expanded="true"] { border-color: rgba(122,162,247,.8); background: rgba(0,0,0,.42); }.zb-dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }.zb-dd-chev { flex: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5); transition: transform .15s ease, color .12s ease; }.zb-dd[aria-expanded="true"] .zb-dd-chev { transform: rotate(180deg); color: #9db8ff; }.zb-dd-pop { position: fixed; z-index: 2147483647; max-height: 246px; overflow-y: auto; padding: 4px; border-radius: 10px; border: 1px solid rgba(255,255,255,.13); background: rgba(30,30,38,.97); box-shadow: 0 12px 36px rgba(0,0,0,.5); backdrop-filter: blur(18px); animation: zb-dd-in 120ms ease; }.zb-dd-pop[hidden] { display: none; }@keyframes zb-dd-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }.zb-dd-pop::-webkit-scrollbar { width: 5px; }.zb-dd-pop::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }.zb-dd-item { position: relative; display: flex; align-items: center; padding: 6px 14px 6px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; white-space: nowrap; color: #d6d9e0; }.zb-dd-item:hover, .zb-dd-item[data-kb="1"] { background: rgba(122,162,247,.16); color: #eef1f8; }.zb-dd-item[data-cur="1"] { background: rgba(122,162,247,.24); color: #dbe6ff; font-weight: 600; }.zb-dd-item[data-cur="1"]::before { content: ""; position: absolute; left: 2px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: #7aa2f7; }.zb-dd-item[data-disabled="1"] { opacity: .38; cursor: default; }.zb-dd-item[data-disabled="1"]:hover { background: none; color: #d6d9e0; }.zb-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0 8px; }.zb-cfg-row .zb-btn { flex: 1 1 0; min-width: 0; padding-left: 2px; padding-right: 2px; }.zb-btn { display: inline-block; padding: 6px 10px; text-align: center; border-radius: 999px; cursor: pointer; background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); color: inherit; font-size: 12px; white-space: nowrap; flex: 0 1 auto; }.zb-btn:hover { background: rgba(255,255,255,.16); }#zb-status { flex: none; min-height: 24px; padding: 4px 16px 6px; opacity: .6; font-size: 11px; border-top: 1px solid rgba(255,255,255,.07); }.zb-import-row { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 0 8px; }.zb-import-row .zb-btn { padding: 4px 9px; font-size: 11px; flex: none; }.zb-import-row .zb-icon-btn { padding: 4px 7px; line-height: 1; }.zb-import-row .zb-grow { flex: 1; min-width: 0; }#zb-scene-path { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 11px; outline: none; }#zb-scene-path:focus { border-color: rgba(122,162,247,.6); }#zb-progress { position: relative; height: 14px; border-radius: 7px; overflow: hidden; background: rgba(255,255,255,.08); font-size: 10px; line-height: 14px; text-align: center; }#zb-progress-bar { position: absolute; inset: 0; width: 0%; background: rgba(122,162,247,.5); transition: width .4s; }#zb-progress span { position: relative; }#zb-guide { padding: 8px 10px; background: rgba(120,53,15,.55); border-radius: 8px; font-size: 11px; line-height: 1.5; white-space: pre-wrap; user-select: text; max-height: 180px; overflow: auto; }.zb-lib { font-size: 11px; }.zb-lib .zb-lib-head { opacity: .55; margin: 4px 0 2px; }.zb-lib-list { max-height: 110px; overflow: auto; }#zb-hover-preview { position: fixed; z-index: 2147483647; width: 320px; border-radius: 8px;  border: 1px solid rgba(255,255,255,.18); box-shadow: 0 8px 28px rgba(0,0,0,.55); background: #000;  overflow: hidden; pointer-events: none; }#zb-hover-preview img { display: block; width: 100%; max-height: 240px; object-fit: cover; }#zb-hover-preview video { display: block; width: 100%; max-height: 240px; object-fit: contain; background: #000; }#zb-hover-preview .zb-hv-off { display: none; }#zb-hover-preview[hidden] { display: none; }.zb-sched-plan { display: flex; align-items: center; gap: 6px; }.zb-sched-plan select { flex: 0 1 auto; min-width: 140px; }.zb-sched-plan .zb-act { font-size: 12px; }.zb-sched-mode { display: flex; align-items: center; gap: 10px; padding: 8px 0; font-size: 12px; }.zb-sched-mode + .zb-sched-mode { border-top: 1px solid rgba(255,255,255,.06); }.zb-sched-mode > span:first-child { flex: 1; min-width: 0; text-align: left; }.zb-sched-mode > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }.zb-sched-mode select { flex: 0 1 auto; min-width: 130px; }.zb-sched-mode input[type=number] { width: 58px; }#zb-sched-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; max-height: 200px; overflow-y: auto; overflow-anchor: none; padding-right: 2px; }.zb-sched-row { display: flex; align-items: center; gap: 4px; }.zb-sched-row input[type=number], .zb-sched-row input[type=time], .zb-sched-row select { padding: 3px 5px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 11px; outline: none; color-scheme: dark; }.zb-sched-row input[type=number] { width: 52px; flex: none; }.zb-sched-row input[type=time] { width: 66px; flex: none; }.zb-sched-row select { flex: 1; min-width: 0; }.zb-sched-dur { flex: none; opacity: .7; font-size: 11px; }.zb-wp-picker { position: relative; flex: 1; min-width: 0; }.zb-wp-btn { display: flex; align-items: center; gap: 5px; width: 100%; padding: 2px 5px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 11px; cursor: pointer; }.zb-wp-btn img { width: 42px; height: 24px; object-fit: cover; border-radius: 3px; flex: none; background: #000; }.zb-wp-btn span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }.zb-wp-pop { position: fixed; z-index: 2147483647; color: #e8e8ea; background: rgba(16,16,22,.98); border: 1px solid rgba(255,255,255,.16); border-radius: 8px; padding: 3px; }.zb-wp-group-list { max-height: 160px; overflow-y: auto; overscroll-behavior: contain; }.zb-wp-group { padding: 4px 6px 2px; font-size: 10px; opacity: .55; }.zb-wp-item { display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 6px; cursor: pointer; font-size: 11px; }.zb-wp-item:hover { background: rgba(255,255,255,.12); }.zb-wp-item[data-cur="1"] { background: rgba(122,162,247,.28); }.zb-wp-item img { width: 46px; height: 26px; object-fit: cover; border-radius: 3px; flex: none; background: #000; }.zb-wp-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.zb-we-pop { position: fixed; z-index: 2147483647; color: #e8e8ea; background: rgba(16,16,22,.98); border: 1px solid rgba(255,255,255,.16); border-radius: 10px; padding: 10px; width: 560px; }.zb-we-head { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 0 2px 8px; }.zb-we-head .zb-we-total { opacity: .55; font-size: 11px; flex: none; }.zb-we-search { flex: 1; min-width: 0; background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.18); border-radius: 5px; color: inherit; font-size: 12px; padding: 4px 8px; outline: none; }.zb-we-act { cursor: pointer; background: none; border: none; color: inherit; opacity: .6; font-size: 13px; padding: 0 4px; flex: none; }.zb-we-act:hover { opacity: 1; }.zb-we-mode { display: flex; flex: none; border: 1px solid rgba(255,255,255,.2); border-radius: 5px; overflow: hidden; }.zb-we-mode button { background: none; border: none; color: inherit; font-size: 11px; padding: 3px 9px; cursor: pointer; opacity: .55; }.zb-we-mode button:hover { opacity: .9; }.zb-we-mode button[data-on="1"] { background: rgba(122,162,247,.4); opacity: 1; }.zb-we-fcard { border: 1px solid rgba(255,255,255,.14); border-radius: 8px; overflow: hidden; cursor: pointer; background: rgba(255,255,255,.04); padding: 14px 8px 10px; text-align: center; }.zb-we-fcard:hover { border-color: rgba(122,162,247,.7); background: rgba(255,255,255,.08); }.zb-we-fcard .zb-we-fico { font-size: 36px; line-height: 1; filter: saturate(1.3); }.zb-we-fcard .zb-we-fname { font-size: 12px; margin-top: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }.zb-we-fcard .zb-we-fcount { font-size: 10px; opacity: .5; margin-top: 2px; }.zb-we-fcard[hidden] { display: none; }.zb-we-back { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; padding: 5px 8px; margin-bottom: 4px; border-radius: 6px; cursor: pointer; font-size: 11px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); color: inherit; }.zb-we-back:hover { background: rgba(255,255,255,.12); }.zb-we-hover { position: fixed; z-index: 2147483647; width: 320px; max-height: 78vh; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,.18); box-shadow: 0 8px 28px rgba(0,0,0,.55); background: #000; pointer-events: none; }.zb-we-hover img, .zb-we-hover video { display: block; width: 100%; max-height: 78vh; object-fit: contain; }.zb-we-list { max-height: 430px; overflow-y: auto; overscroll-behavior: contain; margin-right: -4px; padding-right: 4px; }.zb-we-group { padding: 6px 4px 4px; font-size: 11px; opacity: .6; }.zb-we-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }.zb-we-card { position: relative; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; overflow: hidden; cursor: pointer; background: rgba(255,255,255,.04); }.zb-we-card:hover { border-color: rgba(122,162,247,.7); background: rgba(255,255,255,.08); }.zb-we-card[data-sel="1"] { border-color: #7aa2f7; background: rgba(122,162,247,.16); }.zb-we-card[data-off="1"] { opacity: .45; cursor: default; }.zb-we-card img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }.zb-we-ph { width: 100%; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; font-size: 12px; opacity: .5; background: rgba(255,255,255,.06); }.zb-we-name { font-size: 12px; line-height: 1.35; padding: 5px 6px 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }.zb-we-tick { position: absolute; top: 6px; right: 6px; width: 18px; height: 18px; border-radius: 50%; background: #7aa2f7; color: #0d0d14; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; display: none; }.zb-we-card[data-sel="1"] .zb-we-tick { display: block; }.zb-we-done { position: absolute; top: 6px; left: 6px; font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(74,222,128,.9); color: #0d0d14; }.zb-we-tag { position: absolute; bottom: 6px; right: 6px; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25); }.zb-we-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px; font-size: 12px; }.zb-we-selinfo { flex: 1; opacity: .75; }.zb-we-foot .zb-btn { font-size: 12px; padding: 4px 12px; }.zb-we-foot .zb-btn[disabled] { opacity: .45; cursor: default; }.zb-we-card[hidden] { display: none; }.zb-we-empty { padding: 18px 10px; font-size: 12px; opacity: .7; line-height: 1.7; text-align: center; }.zb-item { display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px; }.zb-item:hover { background: rgba(255,255,255,.1); }.zb-item[data-current="1"] { background: rgba(122,162,247,.25); }.zb-item .zb-item-img { width: 44px; height: 25px; object-fit: cover; border-radius: 3px; flex: none; background: #000; }.zb-item .zb-label { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.zb-item .zb-label-input { flex: 1; min-width: 0; padding: 1px 4px; border-radius: 4px; border: 1px solid rgba(122,162,247,.6); background: rgba(0,0,0,.35); color: inherit; font-size: 11px; outline: none; }.zb-item .zb-act { cursor: pointer; opacity: .5; padding: 0 3px; font-size: 11px; background: none; border: none; color: inherit; }.zb-item .zb-act:hover { opacity: 1; }.zb-item .zb-act[data-armed="1"] { opacity: 1; color: #f87171; }#zb-offline { display: flex; flex-direction: column; gap: 6px; align-items: center; padding: 10px 12px; background: rgba(120,53,15,.55); font-size: 11px; line-height: 1.5; text-align: center; }#zb-offline[hidden] { display: none; }#zb-offline code { background: rgba(0,0,0,.35); padding: 1px 4px; border-radius: 4px; font-size: 10px; user-select: text; }#zb-offline .zb-hint { opacity: .85; }#zcode-beautify-panel-root[data-offline="1"] #zb-body { opacity: .45; pointer-events: none; }#zcode-beautify-panel-root[data-offline="1"] #zb-status { display: none; }#zcode-beautify-panel-root[data-offline="1"] #zb-fab { border-color: rgba(248,113,113,.7); }
+/* --- classic bridge: chrome that only exists in the new panel layout ------ */
+#zcode-beautify-panel-root { --zb-accent: #7aa2f7; --zb-rule: rgba(255,255,255,.08); --zb-muted: rgba(232,232,234,.55); }
+#zb-side-brand { display: flex; align-items: center; gap: 7px; padding: 0 4px; font-size: 15px; font-weight: 700; color: #9db8ff; }
+#zb-head { height: 40px; padding: 0 8px 0 16px; background: none; }
+#zb-brand { display: flex; align-items: center; gap: 0; padding: 0; font-size: 13px; font-weight: 600; color: inherit; }
+.zb-brand-mark { display: none; }
+#zb-head .zb-head-sub { margin-left: 8px; padding-left: 0; border-left: 0; font-weight: 400; font-size: 11px; color: inherit; opacity: .5; }
+#zb-side { overflow: visible; }
+#zb-search { min-height: 0; }
+#zb-search .zb-search-ico { width: auto; height: auto; margin: 0; border: 0; border-radius: 0; opacity: .45; font-size: 11px; flex: none; }
+#zb-search .zb-search-ico::before { content: "🔍"; }
+#zb-search .zb-search-ico::after { content: none; }
+.zb-page-head { display: none; }
+.zb-block-title { color: inherit; min-height: 0; }
+.zb-card-heading { color: inherit; padding: 0 2px; border-bottom: 0; margin: 4px 0 6px; font-size: 11px; font-weight: 600; opacity: .45; }
+.zb-slide > .zb-set-main { flex: 1 1 auto; }
+.zb-set-name { font-weight: 400; }
+.zb-set-sub { color: inherit; }
+.zb-set .zb-val { background: none; padding: 0; border-radius: 0; color: inherit; text-align: right; min-width: 48px; }
+.zb-dd { min-width: 0; }
+.zb-tab { min-height: 0; }
+.zb-ico-old { display: inline; }
+.zb-ico-new { display: none; }
+.zb-fold-txt { display: inline; }
+.zb-fold { padding: 0; cursor: pointer; }
+.zb-fold::before { content: none; }
+#zb-footer { flex: none; display: flex; align-items: center; min-height: 24px; padding: 4px 16px 6px; background: none; border-top: 1px solid rgba(255,255,255,.07); color: inherit; font-size: 11px; }
+#zb-status { flex: 1; min-width: 0; min-height: 0; padding: 0; border-top: 0; opacity: .6; font-size: 11px; }
+#zb-status:not(:empty) { color: inherit; }
+.zb-shortcut, #zb-footer kbd { display: none; }
+#zb-card-display .zb-card + .zb-card { margin-top: 12px; }
+@media (max-width: 560px) {
+  #zb-panel { right: 10px; width: calc(100vw - 20px); }
+  #zb-side { width: auto; gap: 6px; padding: 8px 10px 5px; border-right: 0; border-bottom: 1px solid rgba(255,255,255,.07); overflow: visible; }
+  #zb-tabs { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }
+  #zb-tabs .zb-tab[data-tab="about"] { margin-top: 0; }
+  .zb-tab { gap: 4px; padding: 5px 7px; min-height: 30px; }
+  .zb-tab .zb-ico { width: 13px; font-size: 14px; }
+  #zb-body { padding: 12px 10px; }
+}
+@media (max-width: 460px) {
+  .zb-tab { padding-inline: 5px; }
+}
+`;
+  }
+});
+
 // dist/panel/panelScript.js
 function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}) {
   const api = `http://127.0.0.1:${apiPort}`;
@@ -116737,6 +118092,10 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   var APP_NAME = ${JSON.stringify(appName)};
   var CHAT_UI = ${JSON.stringify(chatUi)};
   var HAS_UPDATER = ${JSON.stringify(hasUpdater)};
+  // Prism scene presets + defaults travel with the panel so the picker and the
+  // serve-side normalizer share one table.
+  var PRISM_PRESETS = ${JSON.stringify(PRISM_PRESETS)};
+  var PRISM_DEFAULTS = ${JSON.stringify(DEFAULT_PRISM)};
   var PROBE = ${JSON.stringify(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
   var IS_WB = PROBE === 'workbuddy-skeleton';
   // Experimental opt-out marker: stale panel registrations must not resurrect
@@ -116786,6 +118145,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   if (stale) stale.remove();
   var staleStyle = document.getElementById('zcode-beautify-panel-style');
   if (staleStyle) staleStyle.remove();
+  var staleClassicStyle = document.getElementById('zcode-beautify-panel-style-classic');
+  if (staleClassicStyle) staleClassicStyle.remove();
   // A popup the previous panel version left open survives its panel root;
   // it belongs to a dead closure now \u2014 sweep it so it cannot shadow the
   // next openWePop.
@@ -116816,63 +118177,76 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
 
   var css = [
     '#zcode-beautify-panel-root, #zcode-beautify-panel-root * { box-sizing: border-box; font-family: system-ui, sans-serif; }',
-    '#zcode-beautify-panel-root { position: fixed; inset: auto; z-index: 2147483647; font-size: 12px; color: #e8e8ea; }',
+    '#zcode-beautify-panel-root { position: fixed; inset: auto; z-index: 2147483647; font-size: 12px; color: #eef2f6;',
+      ' --zb-muted: #a8b5c5; --zb-accent: #8de8d2; --zb-rule: rgba(160,184,206,.14); }',
     '#zb-fab { position: fixed; right: 18px; bottom: 18px; width: 34px; height: 34px; border-radius: 50%;',
       ' background: rgba(32,32,38,.78); border: 1px solid rgba(255,255,255,.12); cursor: pointer;',
       ' display: flex; align-items: center; justify-content: center; backdrop-filter: blur(10px);',
       ' box-shadow: 0 2px 12px rgba(0,0,0,.35); user-select: none; font-size: 15px; line-height: 1; }',
     '#zb-fab:hover { background: rgba(52,52,60,.85); }',
-    // Window shell: sidebar + content settings window (the reference layout),
-    // still one floating draggable panel over ZCode. Only the body column
-    // scrolls, so the sidebar stays put.
-    // bottom tracks the FAB diameter through --zb-fab-panel-bottom (applyFabLook):
-    // the stock 60px assumes the 34px ball (18px margin + 8px gap + 34px);
-    // a resized ball would otherwise slide under/over the panel edge.
+    // The fixed-size window tracks the FAB diameter and scrolls its content independently.
     '#zb-panel { position: fixed; right: 18px; bottom: var(--zb-fab-panel-bottom, 60px); width: min(680px, calc(100vw - 36px));',
-      // FIXED height (not max-height): every settings page renders in the
-      // same-size window \u2014 switching tabs must not resize the panel.
-      ' height: min(620px, calc(100vh - 68px)); display: flex; flex-direction: column; padding: 0;',
-      ' background: rgba(22,22,28,.92); border: 1px solid rgba(255,255,255,.12); border-radius: 14px;',
-      ' backdrop-filter: blur(22px); box-shadow: 0 12px 44px rgba(0,0,0,.5); user-select: none; overflow: hidden; }',
+      ' height: min(620px, calc(100vh - var(--zb-fab-panel-bottom, 60px) - 8px)); display: flex; flex-direction: column; padding: 0;',
+      ' background: #111821; border: 1px solid #344454; border-radius: 16px; color-scheme: dark;',
+      ' box-shadow: 0 20px 64px rgba(0,0,0,.55), 0 4px 14px rgba(0,0,0,.28); user-select: none; overflow: hidden; }',
     '#zb-panel[hidden] { display: none; }',
-    '#zb-head { flex: none; height: 40px; padding: 0 8px 0 16px; font-weight: 600; font-size: 13px; cursor: move;',
-      ' border-bottom: 1px solid rgba(255,255,255,.09); display: flex; justify-content: space-between; align-items: center; }',
-    '#zb-head .zb-head-sub { font-weight: 400; font-size: 11px; opacity: .5; margin-left: 8px; }',
-    '#zb-close { width: 28px; height: 28px; border-radius: 7px; background: none; border: none; color: inherit;',
-      ' opacity: .55; font-size: 14px; line-height: 1; cursor: pointer; }',
-    '#zb-close:hover { opacity: 1; background: rgba(255,255,255,.1); }',
+    '#zb-head { flex: none; height: 51px; padding: 0 12px 0 15px; cursor: move;',
+      ' background: #151e29; border-bottom: 1px solid var(--zb-rule); display: flex; justify-content: space-between; align-items: center; }',
+    '#zb-brand { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 700; }',
+    '.zb-brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 8px;',
+      ' background: linear-gradient(145deg, #b1f4e0, #66d7bc); color: #143730; font-size: 19px; line-height: 1; }',
+    '#zb-head .zb-head-sub { font-weight: 500; font-size: 11px; color: var(--zb-muted); padding-left: 9px;',
+      ' border-left: 1px solid var(--zb-rule); }',
+    '#zb-close { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: #1d2936;',
+      ' border: 1px solid var(--zb-rule); color: var(--zb-muted); font-size: 19px; line-height: 1; cursor: pointer; padding: 0; }',
+    '#zb-close:hover { color: #fff; background: #2a3a4a; }',
     '#zb-mid { flex: 1; min-height: 0; display: flex; }',
-    // Sidebar: brand, search, nav. The selected item carries an accent bar on
-    // its left edge (the reference's selection bar, in our blue).
-    '#zb-side { flex: none; width: 158px; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px;',
-      ' background: rgba(0,0,0,.2); border-right: 1px solid rgba(255,255,255,.07); }',
-    '#zb-brand { display: flex; align-items: center; gap: 7px; padding: 0 4px; font-size: 15px; font-weight: 700;',
-      ' color: #9db8ff; }',
-    '#zb-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px;',
-      ' background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); }',
+    '#zb-side { flex: none; width: 146px; display: flex; flex-direction: column; gap: 13px; padding: 15px 11px 12px;',
+      ' background: #131c27; border-right: 1px solid var(--zb-rule); overflow-y: auto; scrollbar-width: thin; }',
+    // The classic skin restores the sidebar wordmark; the new layout keeps the
+    // brand in the header, so the union markup ships both and each skin shows
+    // exactly one of them.
+    '#zb-side-brand { display: none; }',
+    '#zb-search { display: flex; align-items: center; gap: 8px; min-height: 33px; padding: 5px 9px; border-radius: 8px;',
+      ' background: #0f1720; border: 1px solid var(--zb-rule); }',
+    '#zb-search:focus-within { border-color: var(--zb-accent); }',
     '#zb-search input { flex: 1; min-width: 0; background: none; border: none; outline: none; color: inherit;',
       ' font-size: 12px; padding: 0; }',
-    '#zb-search input::placeholder { color: rgba(255,255,255,.35); }',
-    '#zb-search .zb-search-ico { opacity: .45; font-size: 11px; flex: none; }',
-    '#zb-tabs { display: flex; flex-direction: column; gap: 2px; flex: 1; }',
-    // \u5173\u4E8E sits at the BOTTOM of the sidebar, like the reference layout.
+    '#zb-search input::placeholder { color: var(--zb-muted); }',
+    '.zb-search-ico { position: relative; width: 10px; height: 10px; margin-right: 2px; border-radius: 50%;',
+      ' border: 1.5px solid var(--zb-muted); flex: none; }',
+    '.zb-search-ico::after { content: ""; position: absolute; width: 5px; height: 1.5px; background: var(--zb-muted);',
+      ' left: 6px; top: 7px; transform: rotate(45deg); }',
+    '#zb-tabs { display: flex; flex-direction: column; gap: 4px; flex: 1; }',
     '#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }',
-    '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 8px 10px;',
-      ' border-radius: 8px; cursor: pointer; background: none; border: none; color: inherit; font-size: 12.5px;',
-      ' opacity: .75; transition: background .12s ease, opacity .12s ease; }',
-    '.zb-tab:hover { background: rgba(255,255,255,.07); opacity: 1; }',
-    '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 14px; }',
-    '.zb-tab[data-active="1"] { background: rgba(122,162,247,.16); opacity: 1; color: #dbe6ff; font-weight: 600; }',
-    '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -10px; top: 7px; bottom: 7px; width: 3px;',
-      ' border-radius: 2px; background: #7aa2f7; }',
+    '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 7px 9px; min-height: 36px;',
+      ' border-radius: 8px; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--zb-muted);',
+      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .12s ease, color .12s ease; }',
+    '.zb-tab:hover { background: #202d3a; color: #eef2f6; }',
+    '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 16px; line-height: 1; }',
+    // Each nav item carries both icon sets: the geometric glyphs suit the new
+    // skin, the original emoji suit classic. The inactive set is display:none.
+    '.zb-ico-old { display: none; }',
+    '.zb-ico-new { display: inline; }',
+    '.zb-tab[data-active="1"] { background: #1b3739; border-color: #305755; color: #bcf3e5; font-weight: 650; }',
+    '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px;',
+      ' border-radius: 2px; background: var(--zb-accent); }',
+    '#zb-nav-empty { margin: 0; padding: 7px 3px; color: var(--zb-muted); font-size: 11px; }',
     '#zb-tab-main.zb-pane-in, #zb-tab-look.zb-pane-in, #zb-tab-chat.zb-pane-in, #zb-tab-components.zb-pane-in, #zb-tab-sched.zb-pane-in, #zb-tab-settings.zb-pane-in, #zb-tab-about.zb-pane-in { animation: zb-pane-in 150ms ease; }',
     '@keyframes zb-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }',
-    '#zb-body { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 16px;',
+    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 16px;',
       ' display: flex; flex-direction: column; }',
-    '#zb-body::-webkit-scrollbar { width: 5px; }',
-    '#zb-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }',
-    // A block = section label sitting ABOVE its card (the reference layout).
-    '.zb-block { margin-bottom: 14px; }',
+    '#zb-body::-webkit-scrollbar { width: 6px; }',
+    '#zb-body::-webkit-scrollbar-thumb { background: #3b4e5f; border-radius: 5px; border: 1px solid #111821; }',
+    '.zb-page-head { position: relative; flex: none; overflow: hidden; margin: 0 0 16px; padding: 12px 15px 13px;',
+      ' border-radius: 11px; border: 1px solid #2c454b; background: linear-gradient(107deg, #1b2c37, #1b3439); }',
+    '.zb-page-head::after { content: ""; position: absolute; right: -25px; top: -54px; width: 168px; height: 168px;',
+      ' border: 1px solid #3c615d; border-radius: 50%; box-shadow: 0 0 0 15px rgba(141,232,210,.045), 0 0 0 32px rgba(141,232,210,.027);',
+      ' pointer-events: none; }',
+    '#zb-page-title, #zb-page-desc { position: relative; z-index: 1; margin: 0; }',
+    '#zb-page-title { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
+    '#zb-page-desc { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
+    '.zb-block { margin-bottom: 16px; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { margin-bottom: 0; }',
     // Fixed-height window + short page = leftover blank under the last card.
     // Stretch the visible pane's LAST block (and its last card) to fill the
@@ -116886,10 +118260,12 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-wrap { flex: 1; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-inner { display: flex; flex-direction: column; flex: 1; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-card:last-child { flex: 1; }',
-    '.zb-block-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;',
-      ' opacity: .55; margin: 0 2px 7px; }',
+    '.zb-block-title { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 650;',
+      ' color: #cad7e4; margin: 0 2px 8px; min-height: 20px; }',
     '.zb-block-title .zb-fold { margin-left: auto; }',
-    '.zb-sub-title { font-size: 11px; opacity: .45; margin: 0 2px 6px; }',
+    '.zb-sub-title { font-size: 11.5px; font-weight: 600; color: var(--zb-muted); margin: 0 2px 6px; }',
+    '.zb-card-heading { margin: 0; padding: 8px 0 6px; border-bottom: 1px solid var(--zb-rule); color: var(--zb-accent); }',
+    '#zb-card-display .zb-card + .zb-card { margin-top: 10px; }',
     // About page: centered hero + plain info rows.
     '.zb-ab-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 0 16px; }',
     '.zb-ab-hero .zb-ab-logo { font-size: 38px; line-height: 1; filter: saturate(1.2); }',
@@ -117035,8 +118411,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     // version section.
     '.zb-chlog-md .zb-chlog-tail { margin: 28px 0 2px; padding-top: 12px; font-size: 11.5px; opacity: .5;',
       ' text-align: center; border-top: 1px solid rgba(255,255,255,.1); }',
-    '.zb-card { background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.08);',
-      ' border-radius: 12px; padding: 2px 14px; }',
+    '.zb-card { background: #192430; border: 1px solid var(--zb-rule);',
+      ' border-radius: 10px; padding: 2px 13px; }',
     '.zb-card .zb-set:last-child, .zb-card .zb-actions:last-child, .zb-card .zb-import-row:last-child { padding-bottom: 10px; }',
     // Collapsible blocks (\u58C1\u7EB8\u5E93/\u663E\u793A\u8C03\u8282): clicking the section label folds
     // the card body. The grid-rows 1fr\u21920fr trick animates to any height.
@@ -117046,22 +118422,22 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-collapsed .zb-collapse-wrap { grid-template-rows: 0fr; }',
     // Collapsed = the card chrome folds away too, leaving just the label row.
     '.zb-collapsed .zb-card { border-color: transparent; background: none; padding-top: 0; padding-bottom: 0; }',
-    '.zb-fold { width: 20px; height: 17px; border-radius: 5px; background: rgba(255,255,255,.09);',
-      ' border: 1px solid rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center;',
-      ' font-size: 10px; line-height: 1; color: inherit; flex: none;',
-      ' transition: transform .15s ease, background .15s ease, border-color .15s ease; }',
-    '.zb-collapsible .zb-block-title:hover .zb-fold { background: rgba(122,162,247,.35); border-color: rgba(122,162,247,.6); }',
-    // Collapsed = arrow rotated right AND the chip lights up blue \u2014 the
-    // direction alone was too subtle to tell collapsed blocks apart.
-    '.zb-collapsed .zb-fold { transform: rotate(-90deg); background: rgba(122,162,247,.5);',
-      ' border-color: rgba(122,162,247,.9); color: #d6e2ff; }',
+    '.zb-fold { width: 24px; height: 22px; border-radius: 6px; background: #1e2c39; cursor: pointer; padding: 0;',
+      ' border: 1px solid var(--zb-rule); display: grid; place-items: center; color: #cad7e4; flex: none; }',
+    '.zb-fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;',
+      ' transform: translateY(-1px) rotate(45deg); transition: transform .15s ease; }',
+    // Classic draws the old \u25BE text inside the same button; the new skin hides
+    // it and uses the drawn chevron above.
+    '.zb-fold-txt { display: none; }',
+    '.zb-collapsible .zb-block-title:hover .zb-fold, .zb-collapsed .zb-fold { background: #24413f; color: var(--zb-accent); }',
+    '.zb-collapsed .zb-fold::before { transform: translateX(-1px) rotate(-45deg); }',
     // Settings row: label (name + optional sub) on the left, control on the
     // right \u2014 the row pattern the whole reference panel is built from.
-    '.zb-set { display: flex; align-items: center; gap: 12px; padding: 9px 0; }',
-    '.zb-set + .zb-set, .zb-set + .zb-sched-mode, .zb-sched-mode + .zb-set { border-top: 1px solid rgba(255,255,255,.06); }',
+    '.zb-set { display: flex; align-items: center; gap: 10px; padding: 8px 0; }',
+    '.zb-set + .zb-set, .zb-set + .zb-sched-mode, .zb-sched-mode + .zb-set { border-top: 1px solid var(--zb-rule); }',
     '.zb-set-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }',
-    '.zb-set-name { font-size: 12.5px; }',
-    '.zb-set-sub { font-size: 11px; opacity: .5; line-height: 1.45; }',
+    '.zb-set-name { font-size: 12.5px; font-weight: 600; }',
+    '.zb-set-sub { font-size: 11px; color: var(--zb-muted); line-height: 1.48; }',
     // Child option (\u4ECE\u5C5E\u9009\u9879): rows that belong to the toggle above them \u2014 the
     // rail + indent makes it read as "\u6536\u8D77\u6309\u94AE \u2192 \u4E00\u6B21\u6027\u6536\u56DE" / "\u81EA\u5B9A\u5206\u9875 \u2192
     // \u521D\u59CB\u5C55\u5F00 / \u6BCF\u6B21\u52A0\u8F7D" instead of peer settings. Right edge stays put, so
@@ -117078,22 +118454,23 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-set.zb-set-child::after { content: ""; position: absolute; left: 0; top: 50%;',
       ' width: 10px; border-bottom: 1px solid rgba(122,162,247,.32); }',
     '.zb-set.zb-set-child .zb-set-name { font-size: 11.5px; color: rgba(232,232,234,.86); }',
-    '.zb-set.zb-set-child .zb-set-sub { font-size: 10.5px; opacity: .42; }',
+    '.zb-set.zb-set-child .zb-set-sub { font-size: 10.5px; }',
     '.zb-ctrl { flex: none; display: flex; align-items: center; gap: 8px; }',
     // Toggle switch (reference-style pill), used via <label class="zb-sw">.
     '.zb-sw { display: inline-flex; align-items: center; cursor: pointer; flex: none; }',
-    '.zb-sw input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; margin: 0;',
-      ' border-radius: 999px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22);',
+    '.zb-sw input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 36px; height: 20px; margin: 0;',
+      ' border-radius: 999px; background: #304050; border: 1px solid #576779;',
       ' position: relative; cursor: pointer; outline: none; transition: background .15s ease, border-color .15s ease; }',
     '.zb-sw input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;',
-      ' border-radius: 50%; background: #cfd3dc; transition: transform .15s ease, background .15s ease; }',
-    '.zb-sw input[type=checkbox]:checked { background: rgba(122,162,247,.85); border-color: rgba(122,162,247,.9); }',
-    '.zb-sw input[type=checkbox]:checked::after { transform: translateX(14px); background: #fff; }',
+      ' border-radius: 50%; background: #b9c5d3; transition: transform .15s ease, background .15s ease; }',
+    '.zb-sw input[type=checkbox]:checked { background: var(--zb-accent); border-color: var(--zb-accent); }',
+    '.zb-sw input[type=checkbox]:checked::after { transform: translateX(16px); background: #163c37; }',
     // Slider row: label left, track fills the middle, value pinned right.
-    '#zb-panel input[type=range] { width: 100%; accent-color: #7aa2f7; height: 18px; margin: 0; cursor: pointer; }',
-    '.zb-slide input[type=range] { flex: 1; min-width: 60px; width: auto; }',
-    '.zb-set .zb-val { flex: none; min-width: 48px; text-align: right; font-size: 11.5px; opacity: .8;',
-      ' font-variant-numeric: tabular-nums; }',
+    '#zb-panel input[type=range] { width: 100%; accent-color: var(--zb-accent); height: 20px; margin: 0; cursor: pointer; }',
+    '.zb-slide > .zb-set-main { flex: 0 0 43%; }',
+    '.zb-slide input[type=range] { flex: 1 1 0; min-width: 50px; }',
+    '.zb-set .zb-val { flex: none; min-width: 44px; padding: 3px 4px; border-radius: 5px; text-align: center;',
+      ' background: #111b25; color: #c4f0e5; font-size: 11.5px; font-variant-numeric: tabular-nums; }',
     // Shared control chrome for selects / time / number inputs inside rows.
     '.zb-set select, .zb-sched-mode select, .zb-sched-plan select, .zb-sched-row select { padding: 4px 8px; border-radius: 8px;',
       ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px;',
@@ -117108,12 +118485,11 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     // The enhancer hides the native control and paints a matching button plus
     // a fixed-position popup card (same surface language as .zb-wp-pop).
     'select.zb-dd-src { display: none !important; }',
-    '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 10px; border-radius: 8px;',
-      ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px;',
+    '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-radius: 7px;',
+      ' border: 1px solid #3e5061; background: #141e29; color: inherit; font-size: 12px;',
       ' line-height: 1.4; cursor: pointer; outline: none; flex: 0 1 auto;',
-      ' transition: border-color .12s ease, background .12s ease; }',
-    '.zb-dd:hover, .zb-dd:focus-visible { border-color: rgba(122,162,247,.55); background: rgba(0,0,0,.38); }',
-    '.zb-dd[aria-expanded="true"] { border-color: rgba(122,162,247,.8); background: rgba(0,0,0,.42); }',
+      ' min-width: min(var(--zb-dd-width, 96px), 100%); transition: border-color .12s ease, background .12s ease; }',
+    '.zb-dd:hover, .zb-dd:focus-visible, .zb-dd[aria-expanded="true"] { border-color: #72b5a8; background: #1b3136; }',
     '.zb-dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }',
     '.zb-dd-chev { flex: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5);',
       ' transition: transform .15s ease, color .12s ease; }',
@@ -117136,12 +118512,53 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-dd-item[data-disabled="1"]:hover { background: none; color: #d6d9e0; }',
     '.zb-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0 8px; }',
     '.zb-cfg-row .zb-btn { flex: 1 1 0; min-width: 0; padding-left: 2px; padding-right: 2px; }',
-    '.zb-btn { display: inline-block; padding: 6px 10px; text-align: center; border-radius: 999px; cursor: pointer;',
-      ' background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); color: inherit; font-size: 12px;',
+    '.zb-btn { display: inline-block; padding: 5px 10px; text-align: center; border-radius: 7px; cursor: pointer;',
+      ' background: #243342; border: 1px solid #405263; color: inherit; font-size: 12px;',
       ' white-space: nowrap; flex: 0 1 auto; }',
-    '.zb-btn:hover { background: rgba(255,255,255,.16); }',
-    '#zb-status { flex: none; min-height: 24px; padding: 4px 16px 6px; opacity: .6; font-size: 11px;',
-      ' border-top: 1px solid rgba(255,255,255,.07); }',
+    '.zb-btn:hover { background: #2e4354; }',
+    // Prism \u4E3B\u9898 controls: palette swatches, segmented pickers, preset pills.
+    '.zb-prism-badge { margin-left: auto; font-size: 10px; font-weight: 500; padding: 1px 8px; border-radius: 999px;',
+      ' background: rgba(122,162,247,.14); border: 1px solid rgba(122,162,247,.36); color: #cfe0ff; }',
+    '.zb-prism-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 2px 0 10px; }',
+    '.zb-prism-swatch { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 7px 8px 6px;',
+      ' border-radius: 10px; border: 1px solid rgba(255,255,255,.13); background: rgba(255,255,255,.04);',
+      ' color: inherit; text-align: left; cursor: pointer; font-size: 11.5px; }',
+    '.zb-prism-swatch:hover { background: rgba(255,255,255,.08); }',
+    '.zb-prism-swatch[data-on="1"] { border-color: rgba(122,162,247,.75); box-shadow: 0 0 0 1px rgba(122,162,247,.5), 0 6px 18px rgba(122,162,247,.16); }',
+    '.zb-prism-swatch[data-on="1"]::after { content: "\u2713"; position: absolute; right: 8px; top: 6px; font-size: 10px; color: #cfe0ff; }',
+    '.zb-prism-chipbar { display: flex; height: 24px; border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,.1); }',
+    '.zb-prism-chipbar > span { flex: 1; }',
+    '.zb-prism-swatch-name { font-weight: 600; }',
+    '.zb-prism-swatch-sub { font-size: 10px; opacity: .5; letter-spacing: .2px; }',
+    '.zb-seg { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }',
+    '.zb-seg button { padding: 4px 9px; border-radius: 999px; cursor: pointer; font-size: 11px;',
+      ' background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); color: inherit; }',
+    '.zb-seg button:hover { background: rgba(255,255,255,.14); }',
+    '.zb-seg button[data-on="1"] { background: rgba(122,162,247,.26); border-color: rgba(122,162,247,.66); color: #eaf1ff; font-weight: 600; }',
+    '.zb-prism-presets { display: flex; gap: 6px; padding: 2px 0 10px; }',
+    '.zb-prism-presets .zb-btn { flex: 1 1 0; min-width: 0; font-size: 11.5px; }',
+    '.zb-prism-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }',
+    '.zb-prism-custom { width: 100%; margin-top: 5px; padding: 5px 9px; border-radius: 8px;',
+      ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 11.5px;',
+      ' outline: none; user-select: text; }',
+    '.zb-prism-custom:focus { border-color: rgba(122,162,247,.6); }',
+    '.zb-prism-custom::placeholder { color: rgba(255,255,255,.32); }',
+    '.zb-prism-custom[disabled] { opacity: .35; cursor: not-allowed; }',
+    // The custom-font rows stack: label + hint on top, full-width input below.
+    // As a flex sibling the old 100%-wide input squeezed the label to one
+    // character per line.
+    '.zb-set.zb-set-stack { align-items: stretch; }',
+    '.zb-set.zb-set-stack .zb-set-main { width: 100%; }',
+    '.zb-prism-field-hint { font-size: 10.5px; line-height: 1.5; opacity: .45; padding-top: 3px; }',
+    '#zb-prism-body[hidden] { display: none; }',
+    '.zb-prism-note { font-size: 10.5px; line-height: 1.5; opacity: .5; padding: 0 2px 8px; }',
+    '#zb-footer { flex: none; display: flex; align-items: center; gap: 10px; min-height: 29px; padding: 4px 13px;',
+      ' background: #151e29; border-top: 1px solid var(--zb-rule); color: var(--zb-muted); font-size: 10.5px; }',
+    '#zb-status { flex: none; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '#zb-status:not(:empty) { flex: 1; color: #d6f2eb; }',
+    '.zb-shortcut { margin-left: auto; white-space: nowrap; }',
+    '#zb-footer kbd { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 4px;',
+      ' border: 1px solid #3e5061; color: #dde8f1; font-size: 10px; }',
     // Import row: picker + paste field + action on ONE line (the old stacked
     // button/input/button block ate three rows for two functions).
     '.zb-import-row { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 0 8px; }',
@@ -117289,6 +118706,36 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '#zb-offline code { background: rgba(0,0,0,.35); padding: 1px 4px; border-radius: 4px;',
       ' font-size: 10px; user-select: text; }',
     '#zb-offline .zb-hint { opacity: .85; }',
+    '#zb-panel [hidden] { display: none !important; }',
+    '#zb-panel :is(button, input:not(#zb-nav-search), select, textarea):focus-visible { outline: 2px solid var(--zb-accent); outline-offset: 2px; }',
+    '@media (max-width: 560px) {',
+      ' #zb-panel { right: 10px; width: calc(100vw - 20px); }',
+      ' #zb-mid { flex-direction: column; }',
+      ' #zb-side { width: auto; gap: 6px; padding: 8px 10px 5px; border-right: 0; border-bottom: 1px solid var(--zb-rule); overflow: visible; }',
+      ' #zb-tabs { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }',
+      ' #zb-tabs .zb-tab[data-tab="about"] { margin-top: 0; }',
+      ' .zb-tab { gap: 4px; padding: 5px 7px; min-height: 30px; }',
+      ' .zb-tab .zb-ico { width: 13px; font-size: 14px; }',
+      ' #zb-body { padding: 12px 10px; }',
+      ' .zb-page-head { margin-bottom: 12px; }',
+    ' }',
+    '@media (max-width: 460px) {',
+      ' .zb-tab { padding-inline: 5px; }',
+      ' .zb-page-head::after { opacity: .5; }',
+      ' .zb-set:not(.zb-slide) { flex-wrap: wrap; row-gap: 5px; }',
+      ' .zb-set:not(.zb-slide) > .zb-set-main { flex-basis: 120px; }',
+      ' .zb-set > :is(.zb-ctrl, .zb-dd, .zb-sw) { margin-left: auto; max-width: 100%; }',
+      ' .zb-set .zb-ctrl, .zb-import-row { flex-wrap: wrap; }',
+      ' .zb-import-row .zb-grow { flex-basis: 100%; }',
+      ' .zb-slide { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }',
+      ' .zb-slide > .zb-set-main { grid-column: 1 / -1; }',
+      ' .zb-sched-mode, .zb-sched-row { flex-wrap: wrap; }',
+      ' .zb-cfg-row .zb-btn { flex: 1 1 90px; }',
+    ' }',
+    '@media (prefers-reduced-motion: reduce) {',
+      ' #zb-panel .zb-pane-in { animation: none !important; }',
+      ' #zb-panel :is(.zb-tab, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
+    ' }',
     // While offline the controls hold nothing we could read, so they must not
     // look interactive \u2014 a slider parked mid-track next to a "0px" label reads
     // as a real (wrong) setting.
@@ -117296,18 +118743,30 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '#zcode-beautify-panel-root[data-offline="1"] #zb-status { display: none; }',
     '#zcode-beautify-panel-root[data-offline="1"] #zb-fab { border-color: rgba(248,113,113,.7); }'
   ].join('');
+  // Classic skin: the pre-restyle panel captured rule-for-rule, plus a small
+  // bridge for chrome the new layout introduced (page heads, footer, Prism
+  // controls). It is a SECOND stylesheet toggled through its media attribute,
+  // so switching skins never rebuilds markup or re-binds handlers.
+  var cssClassic = ${JSON.stringify(CLASSIC_PANEL_CSS)};
 
   var style = document.createElement('style');
   style.id = 'zcode-beautify-panel-style';
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
 
+  var styleClassic = document.createElement('style');
+  styleClassic.id = 'zcode-beautify-panel-style-classic';
+  styleClassic.textContent = cssClassic;
+  // Off until zbApplyPanelStyle() reads the persisted preference below.
+  styleClassic.media = 'not all';
+  (document.head || document.documentElement).appendChild(styleClassic);
+
   var root = document.createElement('div');
   root.id = ROOT_ID;
   root.innerHTML =
     '<div id="zb-fab" title="ZCode Beautify">\u{1F3A8}</div>' +
-    '<div id="zb-panel" hidden>' +
-    '  <div id="zb-head"><span>ZCode Beautify<span class="zb-head-sub">\u8BBE\u7F6E</span></span><button id="zb-close" title="\u5173\u95ED\u9762\u677F (Alt+B)">\u2715</button></div>' +
+    '<div id="zb-panel" role="region" aria-labelledby="zb-brand" hidden>' +
+    '  <div id="zb-head"><div id="zb-brand"><span class="zb-brand-mark" aria-hidden="true">\u2733&#xfe0e;</span><span>ZCode Beautify</span><span class="zb-head-sub">\u8BBE\u7F6E</span></div><button id="zb-close" type="button" aria-label="\u5173\u95ED\u8BBE\u7F6E" title="\u5173\u95ED\u9762\u677F (Alt+B)">\xD7</button></div>' +
     '  <div id="zb-offline" hidden>' +
     '    <div>\u26A0 \u7F8E\u5316\u670D\u52A1\u672A\u8FD0\u884C,\u9762\u677F\u4E0D\u53EF\u7528</div>' +
     '    <div class="zb-hint">\u5728\u63D2\u4EF6\u76EE\u5F55\u6267\u884C <code>node dist/cli.js serve --detach</code> \u542F\u52A8</div>' +
@@ -117315,28 +118774,30 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '  </div>' +
     '  <div id="zb-mid">' +
     '  <div id="zb-side">' +
-    '    <div id="zb-brand"><span>\u{1F3A8}</span><span>Beautify</span></div>' +
-    '    <div id="zb-search"><span class="zb-search-ico">\u{1F50D}</span><input id="zb-nav-search" placeholder="\u641C\u7D22" spellcheck="false"></div>' +
-    '    <div id="zb-tabs">' +
-    '      <button class="zb-tab" data-tab="main"><span class="zb-ico">\u{1F5BC}</span><span>\u58C1\u7EB8</span></button>' +
-    '      <button class="zb-tab" data-tab="look"><span class="zb-ico">\u{1F3A8}</span><span>\u5916\u89C2</span></button>' +
-    '      <button class="zb-tab" data-tab="chat"><span class="zb-ico">\u{1F4AC}</span><span>\u804A\u5929</span></button>' +
-    '      <button class="zb-tab" data-tab="components"><span class="zb-ico">\u{1F9E9}</span><span>\u7EC4\u4EF6</span></button>' +
-    '      <button class="zb-tab" data-tab="sched"><span class="zb-ico">\u23F1</span><span>\u8F6E\u64AD</span></button>' +
-    '      <button class="zb-tab" data-tab="settings"><span class="zb-ico">\u2699</span><span>\u901A\u7528</span></button>' +
-    '      <button class="zb-tab" data-tab="about"><span class="zb-ico">\u2139</span><span>\u5173\u4E8E</span></button>' +
-    '    </div>' +
+    '    <div id="zb-side-brand" aria-hidden="true"><span>\u{1F3A8}</span><span>Beautify</span></div>' +
+    '    <div id="zb-search"><span class="zb-search-ico" aria-hidden="true"></span><input id="zb-nav-search" type="search" aria-label="\u641C\u7D22\u8BBE\u7F6E\u5206\u7C7B" aria-controls="zb-tabs" placeholder="\u641C\u7D22\u5206\u7C7B" spellcheck="false"></div>' +
+    '    <nav id="zb-tabs" aria-label="\u8BBE\u7F6E\u5206\u7C7B">' +
+    '      <button class="zb-tab" type="button" data-tab="main" aria-controls="zb-tab-main"><span class="zb-ico zb-ico-old" aria-hidden="true">\u{1F5BC}</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u25A7</span><span class="zb-tab-label">\u58C1\u7EB8</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="look" aria-controls="zb-tab-look"><span class="zb-ico zb-ico-old" aria-hidden="true">\u{1F3A8}</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u25D0</span><span class="zb-tab-label">\u5916\u89C2</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="chat" aria-controls="zb-tab-chat"><span class="zb-ico zb-ico-old" aria-hidden="true">\u{1F4AC}</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u25A4</span><span class="zb-tab-label">\u804A\u5929</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="components" aria-controls="zb-tab-components"><span class="zb-ico zb-ico-old" aria-hidden="true">\u{1F9E9}</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u229E</span><span class="zb-tab-label">\u7EC4\u4EF6</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="sched" aria-controls="zb-tab-sched"><span class="zb-ico zb-ico-old" aria-hidden="true">\u23F1</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u25F7</span><span class="zb-tab-label">\u8F6E\u64AD</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="settings" aria-controls="zb-tab-settings"><span class="zb-ico zb-ico-old" aria-hidden="true">\u2699</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u2699&#xfe0e;</span><span class="zb-tab-label">\u901A\u7528</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="about" aria-controls="zb-tab-about"><span class="zb-ico zb-ico-old" aria-hidden="true">\u2139</span><span class="zb-ico zb-ico-new" aria-hidden="true">\u24D8</span><span class="zb-tab-label">\u5173\u4E8E</span></button>' +
+    '    </nav>' +
+    '    <p id="zb-nav-empty" role="status" hidden>\u6CA1\u6709\u5339\u914D\u7684\u5206\u7C7B</p>' +
     '  </div>' +
     '  <div id="zb-body">' +
+    '    <div class="zb-page-head"><h2 id="zb-page-title">\u58C1\u7EB8</h2><p id="zb-page-desc">\u7BA1\u7406\u56FE\u7247\u3001\u52A8\u6001\u58C1\u7EB8\u548C\u6700\u8FD1\u4F7F\u7528\u8BB0\u5F55\u3002</p></div>' +
     '    <div id="zb-tab-main">' +
     '    <div class="zb-block zb-collapsible" id="zb-card-history">' +
-    '      <div class="zb-block-title zb-card-title"><span>\u6700\u8FD1\u4F7F\u7528</span><button class="zb-act" id="zb-stats" title="\u58C1\u7EB8\u7D2F\u8BA1\u5C55\u793A\u65F6\u957F\u6392\u884C">\u{1F4CA}</button><span class="zb-fold">\u25BE</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>\u6700\u8FD1\u4F7F\u7528</span><button class="zb-act" id="zb-stats" title="\u58C1\u7EB8\u7D2F\u8BA1\u5C55\u793A\u65F6\u957F\u6392\u884C">\u{1F4CA}</button><button type="button" class="zb-fold" aria-label="\u6700\u8FD1\u4F7F\u7528"><span class="zb-fold-txt">\u25BE</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-lib-list" id="zb-history" style="max-height:192px"></div>' +
     '      </div></div></div>' +
     '    </div>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-scenes">' +
-    '      <div class="zb-block-title zb-card-title"><span>\u58C1\u7EB8\u5E93 \xB7 \u52A8\u6001</span><span class="zb-fold">\u25BE</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>\u58C1\u7EB8\u5E93 \xB7 \u52A8\u6001</span><button type="button" class="zb-fold" aria-label="\u52A8\u6001\u58C1\u7EB8\u5E93"><span class="zb-fold-txt">\u25BE</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
     '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="\u6253\u5F00\u6587\u4EF6\u9009\u62E9\u5668(\u53EF\u591A\u9009):\u9009 .pkg(\u573A\u666F)\u6216 .mp4(\u89C6\u9891),\u9009\u5B8C\u81EA\u52A8\u6392\u961F\u5BFC\u5165">\u{1F4C1}</button>' +
@@ -117357,7 +118818,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '      </div></div></div>' +
     '    </div>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-images">' +
-    '      <div class="zb-block-title zb-card-title"><span>\u58C1\u7EB8\u5E93 \xB7 \u56FE\u7247</span><span class="zb-fold">\u25BE</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>\u58C1\u7EB8\u5E93 \xB7 \u56FE\u7247</span><button type="button" class="zb-fold" aria-label="\u56FE\u7247\u58C1\u7EB8\u5E93"><span class="zb-fold-txt">\u25BE</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
     '        <label class="zb-btn zb-grow" for="zb-file" title="\u9009\u62E9\u4E00\u5F20\u56FE\u7247\u4F5C\u4E3A\u80CC\u666F\u58C1\u7EB8,UI \u914D\u8272\u968F\u4E4B\u66F4\u65B0">\u{1F5BC} \u66F4\u6362\u56FE\u7247\u2026</label>' +
@@ -117372,49 +118833,134 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '    </div>' +
     '    <div id="zb-tab-look" hidden>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-display">' +
-    '      <div class="zb-block-title zb-card-title"><span>\u663E\u793A\u8C03\u8282</span><span class="zb-fold">\u25BE</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>\u663E\u793A\u8C03\u8282</span><button type="button" class="zb-fold" aria-label="\u663E\u793A\u8C03\u8282"><span class="zb-fold-txt">\u25BE</span></button></div>' +
     '      <div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-card">' +
-    '      <div class="zb-sub-title">\u753B\u9762</div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">\u80CC\u666F\u6A21\u7CCA</span><span class="zb-set-sub">\u80CC\u666F\u58C1\u7EB8\u7684\u6A21\u7CCA\u7A0B\u5EA6(\u50CF\u7D20)</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">\u58C1\u7EB8\u753B\u9762</h3>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">\u80CC\u666F\u6A21\u7CCA</label><span class="zb-set-sub">\u67D4\u5316\u58C1\u7EB8\u7EC6\u8282</span></div>' +
     '        <input type="range" id="zb-blur" min="0" max="30" step="1" value="0"><span class="zb-val"><span id="zb-blur-val">0</span>px</span></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">\u80CC\u666F\u538B\u6697</span><span class="zb-set-sub">\u80CC\u666F\u538B\u6697\u7A0B\u5EA6(\u767E\u5206\u6BD4,\u8D8A\u9AD8\u8D8A\u6697)</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-dim" class="zb-set-name">\u80CC\u666F\u538B\u6697</label><span class="zb-set-sub">\u6570\u503C\u8D8A\u9AD8\uFF0C\u58C1\u7EB8\u8D8A\u6697</span></div>' +
     '        <input type="range" id="zb-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-dim-val">0</span>%</span></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">\u4FA7\u8FB9\u680F\u538B\u6697</span><span class="zb-set-sub">\u5728\u80CC\u666F\u538B\u6697\u4E4B\u4E0A\u5355\u72EC\u52A0\u6DF1\u5DE6\u4FA7\u4F1A\u8BDD\u680F;\u8DDF\u968F\u5BBD\u5EA6\u62D6\u52A8\u4E0E\u6298\u53E0</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-sidebar-dim" class="zb-set-name">\u4FA7\u8FB9\u680F\u538B\u6697</label><span class="zb-set-sub">\u989D\u5916\u52A0\u6DF1\u5DE6\u4FA7\u4F1A\u8BDD\u680F</span></div>' +
     '        <input type="range" id="zb-sidebar-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-sidebar-dim-val">0</span>%</span></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u586B\u5145\u65B9\u5F0F</span><span class="zb-set-sub">\u80CC\u666F\u94FA\u6EE1\u7A97\u53E3\u7684\u7B56\u7565</span></div>' +
-    '        <select id="zb-fit" title="\u80CC\u666F\u586B\u5145\u65B9\u5F0F:\u586B\u6EE1\u88C1\u526A\u94FA\u6EE1\u7A97\u53E3 / \u5B8C\u6574\u663E\u793A\u4E0D\u88C1\u526A(\u6A21\u7CCA\u57AB\u5E95)/ \u667A\u80FD\u9002\u914D\u81EA\u52A8\u5206\u6790\u753B\u9762\u4E3B\u4F53">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span id="zb-fit-label" class="zb-set-name">\u586B\u5145\u65B9\u5F0F</span><span class="zb-set-sub">\u58C1\u7EB8\u5982\u4F55\u9002\u914D\u7A97\u53E3\u5927\u5C0F</span></div>' +
+    '        <select id="zb-fit" aria-labelledby="zb-fit-label" title="\u80CC\u666F\u586B\u5145\u65B9\u5F0F:\u586B\u6EE1\u88C1\u526A\u94FA\u6EE1\u7A97\u53E3 / \u5B8C\u6574\u663E\u793A\u4E0D\u88C1\u526A(\u6A21\u7CCA\u57AB\u5E95)/ \u667A\u80FD\u9002\u914D\u81EA\u52A8\u5206\u6790\u753B\u9762\u4E3B\u4F53">' +
     '          <option value="cover">\u586B\u6EE1\u88C1\u526A</option>' +
     '          <option value="contain">\u5B8C\u6574\u663E\u793A</option>' +
     '          <option value="smart">\u667A\u80FD\u9002\u914D</option>' +
     '        </select></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">\u89C6\u9891\u97F3\u91CF</span><span class="zb-set-sub">0 = \u9759\u97F3,\u4EC5\u5BF9\u4FDD\u7559\u4E86\u58F0\u97F3\u7684\u5BFC\u5165\u751F\u6548</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-vol" class="zb-set-name">\u89C6\u9891\u97F3\u91CF</label><span class="zb-set-sub">\u9002\u7528\u4E8E\u4FDD\u7559\u97F3\u8F68\u7684\u89C6\u9891\uFF0C0 \u4E3A\u9759\u97F3</span></div>' +
     '        <input type="range" id="zb-vol" min="0" max="100" step="1" value="0"><span class="zb-val"><span id="zb-vol-val">0</span>%</span></div>' +
     '      </div>' +
-    '      <div class="zb-sub-title" style="margin-top:14px">\u754C\u9762</div>' +
     '      <div class="zb-card">' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">UI \u83AB\u5948\u53D6\u8272</span><span class="zb-set-sub">\u6839\u636E\u58C1\u7EB8\u81EA\u52A8\u751F\u6210 UI \u914D\u8272;\u5173\u95ED\u5219\u4FDD\u7559 ZCode \u539F\u751F\u989C\u8272</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">\u754C\u9762\u4E0E\u52A8\u6548</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-monet" class="zb-set-name">\u83AB\u5948\u53D6\u8272</label><span class="zb-set-sub">\u4ECE\u58C1\u7EB8\u63D0\u53D6\u754C\u9762\u914D\u8272</span></div>' +
     '        <div class="zb-ctrl"><label class="zb-sw"><input type="checkbox" id="zb-monet"></label>' +
     '        <button class="zb-btn" id="zb-pin" title="\u4ECE\u58C1\u7EB8\u4E3B\u8272\u9501\u5B9A\u4E3B\u9898\u8272(\u53D6\u8272\u504F\u8272\u65F6\u624B\u5DE5\u9489\u4E00\u4E2A)">\u{1F3A8} \u9501\u8272</button></div></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u663E\u793A\u58C1\u7EB8</span><span class="zb-set-sub">\u5173\u95ED\u540E\u9690\u85CF\u80CC\u666F\u58C1\u7EB8</span></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-vis" class="zb-set-name">\u663E\u793A\u58C1\u7EB8</label></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-vis"></label></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u56FE\u7247\u7F13\u52A8</span><span class="zb-set-sub">\u56FE\u7247\u58C1\u7EB8\u7F13\u6162\u7F29\u653E\u5E73\u79FB(\u547C\u5438\u611F);\u6A21\u7CCA\u5F00\u542F\u65F6\u81EA\u52A8\u505C\u7528</span></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-kb" class="zb-set-name">\u56FE\u7247\u7F13\u52A8</label><span class="zb-set-sub">\u6162\u901F\u5E73\u79FB\u548C\u7F29\u653E\uFF0C\u5F00\u542F\u6A21\u7CCA\u65F6\u6682\u505C</span></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-kb"></label></div>' +
     '      </div>' +
-    '      <div class="zb-sub-title" style="margin-top:14px">\u663C\u591C\u62A4\u773C</div>' +
     '      <div class="zb-card">' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u6309\u65F6\u6BB5\u81EA\u52A8\u8C03\u6697</span><span class="zb-set-sub">\u5728\u767D\u5929 / \u591C\u95F4\u4E24\u5957\u663E\u793A\u53C2\u6570\u95F4\u5B9A\u65F6\u5207\u6362</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">\u663C\u591C\u62A4\u773C</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-dn-on" class="zb-set-name">\u6309\u65F6\u6BB5\u81EA\u52A8\u8C03\u6697</label><span class="zb-set-sub">\u6309\u65F6\u5207\u6362\u767D\u5929\u548C\u591C\u95F4\u7684\u663E\u793A\u53C2\u6570</span></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-dn-on"></label></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u767D\u5929\u65F6\u6BB5</span></div>' +
-    '        <div class="zb-ctrl"><input type="time" id="zb-dn-start"><span style="opacity:.5">\u81F3</span><input type="time" id="zb-dn-end"></div></div>' +
+    '        <div class="zb-ctrl"><input type="time" id="zb-dn-start" aria-label="\u767D\u5929\u5F00\u59CB\u65F6\u95F4"><span style="opacity:.5">\u81F3</span><input type="time" id="zb-dn-end" aria-label="\u767D\u5929\u7ED3\u675F\u65F6\u95F4"></div></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u767D\u5929\u53C2\u6570</span></div>' +
-    '        <div class="zb-ctrl"><span style="opacity:.6">\u538B\u6697</span><input type="number" id="zb-dn-daydim" min="0" max="80">%' +
-    '        <span style="opacity:.6">\u6A21\u7CCA</span><input type="number" id="zb-dn-dayblur" min="0" max="30">px</div></div>' +
+    '        <div class="zb-ctrl"><span style="opacity:.6">\u538B\u6697</span><input type="number" id="zb-dn-daydim" aria-label="\u767D\u5929\u538B\u6697\u767E\u5206\u6BD4" min="0" max="80">%' +
+    '        <span style="opacity:.6">\u6A21\u7CCA</span><input type="number" id="zb-dn-dayblur" aria-label="\u767D\u5929\u6A21\u7CCA\u50CF\u7D20" min="0" max="30">px</div></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u591C\u95F4\u53C2\u6570</span></div>' +
-    '        <div class="zb-ctrl"><span style="opacity:.6">\u538B\u6697</span><input type="number" id="zb-dn-nightdim" min="0" max="80">%' +
-    '        <span style="opacity:.6">\u6A21\u7CCA</span><input type="number" id="zb-dn-nightblur" min="0" max="30">px</div></div>' +
+    '        <div class="zb-ctrl"><span style="opacity:.6">\u538B\u6697</span><input type="number" id="zb-dn-nightdim" aria-label="\u591C\u95F4\u538B\u6697\u767E\u5206\u6BD4" min="0" max="80">%' +
+    '        <span style="opacity:.6">\u6A21\u7CCA</span><input type="number" id="zb-dn-nightblur" aria-label="\u591C\u95F4\u6A21\u7CCA\u50CF\u7D20" min="0" max="30">px</div></div>' +
     '      </div>' +
     '      </div></div>' +
+    '    </div>' +
+    '    <div class="zb-block" id="zb-prism-block">' +
+    '      <div class="zb-block-title"><span>Prism \u4E3B\u9898</span><span class="zb-prism-badge">\u56FA\u5B9A\u8272\u677F</span></div>' +
+    '      <div class="zb-card">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u542F\u7528 Prism</span><span class="zb-set-sub">\u56DB\u5957\u56FA\u5B9A\u8272\u677F\u63A5\u7BA1 UI \u914D\u8272;\u58C1\u7EB8\u7EE7\u7EED\u663E\u793A\u4F46\u4E0D\u518D\u53C2\u4E0E\u53D6\u8272;\u5173\u95ED\u540E\u6062\u590D\u539F\u58C1\u7EB8 / \u83AB\u5948 / \u9501\u8272</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-on"></label></div>' +
+    '      <div id="zb-prism-body" hidden>' +
+    '      <div class="zb-sub-title" style="margin-top:10px">\u573A\u666F\u9884\u8BBE</div>' +
+    '      <div class="zb-prism-presets">' +
+    '        <button class="zb-btn" data-prism-preset="ultra" title="\u5168\u6548:\u52A8\u6548\u6781\u901F\u3001\u9996\u9875\u5149\u6655\u4E0E\u6D9F\u6F2A\u3001\u5E73\u6ED1\u5149\u6807\u3001\u73AF\u5883\u5149 100%">\u5168\u6548</button>' +
+    '        <button class="zb-btn" data-prism-preset="focus" title="\u4E13\u6CE8:\u52A8\u6548\u8F7B\u5FAE\u3001\u5173\u95ED\u9996\u9875\u5149\u6655/\u6D9F\u6F2A\u3001\u4FA7\u680F\u7D27\u51D1\u3001\u73AF\u5883\u5149 35%">\u4E13\u6CE8</button>' +
+    '        <button class="zb-btn" data-prism-preset="eco" title="\u8282\u80FD:\u5173\u95ED\u52A8\u6548/\u5149\u6655/\u6D9F\u6F2A/\u5E73\u6ED1\u5149\u6807\u3001\u73AF\u5883\u5149 0%">\u8282\u80FD</button>' +
+    '      </div>' +
+    '      <div class="zb-prism-note">\u9884\u8BBE\u53EA\u66F4\u65B0\u5B83\u5B9A\u4E49\u8FC7\u7684\u5B57\u6BB5,\u5176\u4F59\u5916\u89C2\u8BBE\u7F6E\u4FDD\u6301\u4E0D\u52A8\u3002</div>' +
+    '      <div class="zb-sub-title">\u8272\u677F \xB7 \u8DDF\u968F\u5BBF\u4E3B\u660E\u6697</div>' +
+    '      <div class="zb-prism-grid">' +
+    '        <button class="zb-prism-swatch" data-prism-palette="obsidian" title="Obsidian Dark:\u51B7\u8272\u6DF1\u677F\u5CA9,\u6697\u8272 host \u7528 #09090B/#0E0E11;\u6D45\u8272 host \u56DE\u9000 Daylight Crystal">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#09090B"></span><span style="background:#0E0E11"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Obsidian Dark</span><span class="zb-prism-swatch-sub">#09090B / #0E0E11</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="warm" title="Warm Charcoal:\u6696\u70AD\u7070,\u6697\u8272 host \u7528 #10100F/#141413;\u6D45\u8272 host \u5F3A\u5236 Warm Alabaster">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#10100F"></span><span style="background:#141413"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Warm Charcoal</span><span class="zb-prism-swatch-sub">#10100F / #141413</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="crystal" title="Daylight Crystal:\u51B7\u8C03\u6D45\u8272 #E8EEF6/#F4F7FB;\u6697\u8272 host \u56DE\u9000 Obsidian Dark">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#E8EEF6"></span><span style="background:#F4F7FB"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Daylight Crystal</span><span class="zb-prism-swatch-sub">#E8EEF6 / #F4F7FB</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="alabaster" title="Warm Alabaster:\u6696\u7EB8\u8272 #EBE6DC/#F6F4EE;\u6697\u8272 host \u56DE\u9000 Warm Charcoal">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#EBE6DC"></span><span style="background:#F6F4EE"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Warm Alabaster</span><span class="zb-prism-swatch-sub">#EBE6DC / #F6F4EE</span></button>' +
+    '      </div>' +
+    '      <div class="zb-sub-title">\u5F3A\u8C03\u8272</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u5F3A\u8C03\u8272\u503E\u5411</span><span class="zb-set-sub">\u8DDF\u968F\u6A21\u578B\u8BFB\u53D6\u5F53\u524D\u6A21\u578B\u5BB6\u65CF;\u8BFB\u4E0D\u5230\u65F6\u56DE\u9000\u5BBF\u4E3B\u5F3A\u8C03\u8272\u3002\u6210\u529F/\u8B66\u544A/\u9519\u8BEF\u4FDD\u6301\u72EC\u7ACB\u8BED\u4E49\u8272</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-accent-seg">' +
+    '          <button data-prism-accent="follow">\u8DDF\u968F\u6A21\u578B</button><button data-prism-accent="cobalt">\u94B4\u84DD</button>' +
+    '          <button data-prism-accent="iris">\u9E22\u5C3E\u7D2B</button><button data-prism-accent="amber">\u7425\u73C0</button>' +
+    '          <button data-prism-accent="mono">\u77F3\u58A8</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u5706\u89D2\u98CE\u683C</span><span class="zb-set-sub">\u4E09\u6863\u7EC4\u4EF6\u5706\u89D2;\u8F93\u5165\u6846\u3001\u6C14\u6CE1\u3001\u5361\u7247\u3001\u83DC\u5355\u540C\u6B65</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-corner-seg">' +
+    '          <button data-prism-corner="sharp">\u9510\u5229</button><button data-prism-corner="balanced">\u5E73\u8861</button><button data-prism-corner="soft">\u67D4\u548C</button></div></div>' +
+    '      <div class="zb-sub-title">\u5B57\u4F53</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u804A\u5929\u5B57\u4F53</span><span class="zb-set-sub">\u53EA\u6539\u4F1A\u8BDD\u6B63\u6587\u4E0E\u8F93\u5165\u6846,\u4EE3\u7801\u5757\u548C\u56FE\u6807\u5B57\u4F53\u4E0D\u53D7\u5F71\u54CD</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-chat-font" title="\u804A\u5929\u6B63\u6587\u5B57\u4F53">' +
+    '          <option value="default">\u9ED8\u8BA4</option><option value="system-sans">\u7CFB\u7EDF\u65E0\u886C\u7EBF</option><option value="noto-sans">Noto Sans</option>' +
+    '          <option value="inter">Inter</option><option value="harmony">HarmonyOS Sans</option><option value="custom">\u81EA\u5B9A\u4E49\u2026</option></select></div></div>' +
+    '      <div class="zb-set zb-set-stack"><div class="zb-set-main"><span class="zb-set-name">\u81EA\u5B9A\u4E49\u804A\u5929\u5B57\u4F53</span><span class="zb-set-sub">\u4EC5\u5F53\u4E0A\u65B9\u9009\u62E9\u300C\u81EA\u5B9A\u4E49\u2026\u300D\u65F6\u751F\u6548;\u7559\u7A7A\u5219\u6CBF\u7528\u9ED8\u8BA4\u804A\u5929\u5B57\u4F53</span>' +
+    '        <input type="text" class="zb-prism-custom" id="zb-prism-chat-font-custom" maxlength="160" spellcheck="false" placeholder="\u4F8B\u5982 Source Han Sans SC, PingFang SC">' +
+    '        <span class="zb-prism-field-hint">\u53EF\u586B\u591A\u4E2A\u5B57\u4F53\u540D,\u9017\u53F7\u5206\u9694;\u6700\u591A 8 \u4E2A,\u53EA\u5141\u8BB8\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u7A7A\u683C\u3001\u70B9\u3001\u4E0B\u5212\u7EBF\u548C\u8FDE\u5B57\u7B26</span></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u4EE3\u7801\u5B57\u4F53</span><span class="zb-set-sub">\u8986\u76D6 --font-mono,\u4F5C\u7528\u4E8E\u4EE3\u7801\u5757\u3001\u884C\u5185\u4EE3\u7801\u4E0E\u7B49\u5BBD\u63A7\u4EF6</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-code-font" title="\u4EE3\u7801\u5B57\u4F53">' +
+    '          <option value="default">\u9ED8\u8BA4</option><option value="jetbrains">JetBrains Mono</option><option value="cascadia">Cascadia Code</option>' +
+    '          <option value="sfmono">SF Mono</option><option value="custom">\u81EA\u5B9A\u4E49\u2026</option></select></div></div>' +
+    '      <div class="zb-set zb-set-stack"><div class="zb-set-main"><span class="zb-set-name">\u81EA\u5B9A\u4E49\u4EE3\u7801\u5B57\u4F53</span><span class="zb-set-sub">\u4EC5\u5F53\u4E0A\u65B9\u9009\u62E9\u300C\u81EA\u5B9A\u4E49\u2026\u300D\u65F6\u751F\u6548;\u7559\u7A7A\u5219\u6CBF\u7528\u9ED8\u8BA4\u7B49\u5BBD\u5B57\u4F53</span>' +
+    '        <input type="text" class="zb-prism-custom" id="zb-prism-code-font-custom" maxlength="160" spellcheck="false" placeholder="\u4F8B\u5982 Fira Code, JetBrains Mono">' +
+    '        <span class="zb-prism-field-hint">\u89C4\u5219\u540C\u804A\u5929\u5B57\u4F53;\u5EFA\u8BAE\u9009\u62E9\u652F\u6301\u8FDE\u5B57\u7684\u7B49\u5BBD\u5B57\u4F53</span></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u4EE3\u7801\u8FDE\u5B57</span><span class="zb-set-sub">\u542F\u7528 liga/calt(fi\u3001=>\u3001!= \u7B49),\u9700\u5B57\u4F53\u672C\u8EAB\u652F\u6301</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-lig"></label></div>' +
+    '      <div class="zb-sub-title">\u5149\u6548\u4E0E\u52A8\u6548</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u73AF\u5883\u5149\u5F3A\u5EA6</span><span class="zb-set-sub">\u9996\u9875\u5149\u6655\u534A\u5F84\u4E0E\u4EAE\u5EA6</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-ambient-seg">' +
+    '          <button data-prism-ambient="0">0%</button><button data-prism-ambient="35">35%</button>' +
+    '          <button data-prism-ambient="70">70%</button><button data-prism-ambient="100">100%</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u6697\u8272\u5149\u6655\u98CE\u683C</span><span class="zb-set-sub">\u68F1\u955C=\u591A\u8272\u5149\u5E26;\u9713\u8679=\u5355\u8272\u5F3A\u8C03\u5149</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-aura-style-seg">' +
+    '          <button data-prism-aura-style="prism">\u68F1\u955C</button><button data-prism-aura-style="neon">\u9713\u8679</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u6697\u8272\u5149\u6655\u6D53\u5EA6</span><span class="zb-set-sub">\u4EC5\u5728\u6697\u8272 host \u4E0B\u53EF\u89C1</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-aura-seg">' +
+    '          <button data-prism-aura="subtle">\u5FAE\u5F31</button><button data-prism-aura="balanced">\u5747\u8861</button><button data-prism-aura="vivid">\u6D53\u90C1</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u52A8\u6548\u6863\u4F4D</span><span class="zb-set-sub">\u5173\u95ED\u65F6\u505C\u6B62\u5149\u6655\u5FAA\u73AF\u4E0E\u6D9F\u6F2A;\u7A97\u53E3\u9690\u85CF\u65F6\u5FAA\u73AF\u81EA\u52A8\u6682\u505C</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-motion-seg">' +
+    '          <button data-prism-motion="off">\u5173\u95ED</button><button data-prism-motion="subtle">\u8F7B\u5FAE</button>' +
+    '          <button data-prism-motion="standard">\u6807\u51C6</button><button data-prism-motion="ultra">\u6781\u901F</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u4F1A\u8BDD\u6D9F\u6F2A</span><span class="zb-set-sub">\u5BF9\u8BDD\u533A\u7684\u6307\u9488\u6D9F\u6F2A\u5F3A\u5EA6;\u5173\u95ED\u52A8\u6548\u65F6\u4E00\u5E76\u505C\u7528</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-conv-ripple" title="\u4F1A\u8BDD\u6D9F\u6F2A">' +
+    '          <option value="off">\u5173\u95ED</option><option value="subtle">\u8F7B\u5FAE</option><option value="medium">\u4E2D\u7B49</option><option value="full">\u660E\u663E</option></select></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u9996\u9875\u5149\u6655</span><span class="zb-set-sub">\u8349\u7A3F\u9996\u9875\u7684\u73AF\u5883\u5149\u6591</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-home-glow"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u9996\u9875\u6D9F\u6F2A</span><span class="zb-set-sub">\u5728\u9996\u9875\u70B9\u51FB\u65F6\u6269\u6563\u7684\u6307\u9488\u6D9F\u6F2A</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-home-ripple"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u5E73\u6ED1\u5149\u6807</span><span class="zb-set-sub">\u7528\u5F3A\u8C03\u8272\u8986\u76D6\u5C42\u5E73\u6ED1\u8DDF\u968F\u8F93\u5165\u5149\u6807;\u7CFB\u7EDF\u51CF\u5C11\u52A8\u6001\u6548\u679C\u65F6\u81EA\u52A8\u5173\u95ED</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-smooth-caret"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u4FA7\u680F\u7D27\u51D1</span><span class="zb-set-sub">\u538B\u7F29\u4F1A\u8BDD\u884C\u9AD8\u4E0E\u95F4\u8DDD,\u9690\u85CF\u6B21\u8981\u65F6\u95F4\u6807\u7B7E</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-sidebar-compact"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u5FFD\u7565\u7CFB\u7EDF\u51CF\u5C11\u52A8\u6001\u6548\u679C</span><span class="zb-set-sub">\u5F00\u542F\u540E\u5373\u4F7F\u7CFB\u7EDF\u8981\u6C42\u51CF\u5C11\u52A8\u6548\u4E5F\u64AD\u653E Prism \u52A8\u753B;\u9ED8\u8BA4\u5C0A\u91CD\u7CFB\u7EDF\u8BBE\u7F6E</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-ignore-rm"></label></div>' +
+    '      </div>' +
+    '      </div>' +
     '    </div>' +
     '    </div>' +
     '    <div id="zb-tab-chat" hidden>' +
@@ -117610,6 +119156,16 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '    </div>' +
     '    </div>' +
     '    <div id="zb-tab-settings" hidden>' +
+    '    <div class="zb-block" id="zb-card-panel-look">' +
+    '      <div class="zb-block-title">\u9762\u677F\u5916\u89C2</div>' +
+    '      <div class="zb-card">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u9762\u677F\u98CE\u683C</span><span class="zb-set-sub">\u7ECF\u5178 = \u539F\u7248\u84DD\u7D2B\u78E8\u7802\u73BB\u7483;\u65B0\u7248 = \u58A8\u7EFF\u5361\u7247\u5F0F\u3002\u5207\u6362\u7ACB\u5373\u751F\u6548,\u4EC5\u5F71\u54CD\u672C\u63D2\u4EF6\u8BBE\u7F6E\u9762\u677F</span></div>' +
+    '        <div class="zb-ctrl"><div class="zb-seg" id="zb-panel-style-seg" role="group" aria-label="\u9762\u677F\u98CE\u683C">' +
+    '          <button type="button" data-panel-style="classic" title="\u7ECF\u5178:\u6539\u7248\u524D\u7684\u84DD\u7D2B\u78E8\u7802\u73BB\u7483\u9762\u677F">\u7ECF\u5178</button>' +
+    '          <button type="button" data-panel-style="gpt" title="\u65B0\u7248:\u58A8\u7EFF\u5361\u7247\u5F0F\u9762\u677F">\u65B0\u7248</button>' +
+    '        </div></div></div>' +
+    '      </div>' +
+    '    </div>' +
     '    <div class="zb-block" id="zb-card-config">' +
     '      <div class="zb-block-title">\u914D\u7F6E</div>' +
     '      <div class="zb-card">' +
@@ -117765,7 +119321,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '    </div>' +
     '  </div>' +
     '  </div>' +
-    '  <div id="zb-status"></div>' +
+    '  <div id="zb-footer"><div id="zb-status" role="status"></div><span class="zb-shortcut"><kbd>Alt+B</kbd>\u5207\u6362\u9762\u677F</span></div>' +
     '</div>' +
     '<div id="zb-bubble-win" hidden>' +
     '  <div id="zb-bubble-win-mask"></div>' +
@@ -117818,6 +119374,10 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   if (!CHAT_UI) {
     var zbChatTab = root.querySelector('.zb-tab[data-tab="chat"]');
     if (zbChatTab) zbChatTab.remove();
+    // Prism is bound to ZCode's token set and chat DOM; hide the whole section
+    // on other clients instead of offering controls that cannot land.
+    var zbPrismBlock = root.querySelector('#zb-prism-block');
+    if (zbPrismBlock) zbPrismBlock.remove();
   }
   // \u7EC4\u4EF6\u7CBE\u4FEE is bound to WorkBuddy's own shell (.conversation-list /
   // .cr-input-container / .codebuddy-menubar); ZCode has none of those, so a
@@ -117853,6 +119413,62 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         // request must still drain the counter or the UI sticks mid-action.
         if (cb) cb(undefined);
       });
+  }
+
+  // --- panel skin (\u7ECF\u5178 / \u65B0\u7248) -------------------------------------------
+  // The classic sheet is toggled through its media attribute: switching never
+  // rebuilds markup or re-binds handlers, so an open panel (and its scroll,
+  // focus and dropdown state) survives the flip. The choice is panel-local UI
+  // state \u2014 localStorage, like the tab/fold preferences \u2014 not server config,
+  // so no serve round-trip and no re-injection are needed.
+  var PANEL_STYLE_KEY = 'zcode-beautify:panel-style';
+  function zbPanelStyleName() {
+    try { return localStorage.getItem(PANEL_STYLE_KEY) === 'classic' ? 'classic' : 'gpt'; } catch (e) { return 'gpt'; }
+  }
+  function zbApplyPanelStyle(name, persist) {
+    var next = name === 'classic' ? 'classic' : 'gpt';
+    var classicEl = document.getElementById('zcode-beautify-panel-style-classic');
+    // The new skin stays enabled as the base layer in BOTH modes; classic is
+    // an override layer on top, so shared chrome (Prism pickers, segmented
+    // controls, dialogs) keeps its styles in either skin.
+    if (classicEl) classicEl.media = next === 'classic' ? 'all' : 'not all';
+    var panel = document.getElementById('zb-panel');
+    if (panel) panel.setAttribute('data-zb-panel-style', next);
+    var seg = document.getElementById('zb-panel-style-seg');
+    if (seg) {
+      var btns = seg.querySelectorAll('[data-panel-style]');
+      for (var i = 0; i < btns.length; i++) {
+        var on = btns[i].getAttribute('data-panel-style') === next;
+        btns[i].setAttribute('data-on', on ? '1' : '0');
+        btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+    if (persist) {
+      try { localStorage.setItem(PANEL_STYLE_KEY, next); } catch (e) {}
+    }
+  }
+  zbApplyPanelStyle(zbPanelStyleName(), false);
+  var zbPanelStyleSeg = $('zb-panel-style-seg');
+  if (zbPanelStyleSeg) {
+    zbPanelStyleSeg.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-panel-style]') : null;
+      if (!btn) return;
+      var next = btn.getAttribute('data-panel-style');
+      zbApplyPanelStyle(next, true);
+      status(next === 'classic' ? '\u5DF2\u5207\u6362\u4E3A\u7ECF\u5178\u9762\u677F\u98CE\u683C' : '\u5DF2\u5207\u6362\u4E3A\u65B0\u7248\u9762\u677F\u98CE\u683C');
+    });
+  }
+  // Other windows share this localStorage area; a storage event keeps their
+  // open panels in step without a serve push. One listener per renderer \u2014
+  // later generations route it to their own (live) function.
+  window.__zbApplyPanelStyle = zbApplyPanelStyle;
+  if (!window.__zbPanelStyleBound) {
+    window.__zbPanelStyleBound = true;
+    window.addEventListener('storage', function (e) {
+      if (e.key === PANEL_STYLE_KEY && typeof window.__zbApplyPanelStyle === 'function') {
+        window.__zbApplyPanelStyle(e.newValue || 'gpt', false);
+      }
+    });
   }
 
   // --- hover peek: resting the cursor on a wallpaper thumbnail (library rows,
@@ -117995,6 +119611,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   function setOffline(on) {
     root.setAttribute('data-offline', on ? '1' : '0');
     $('zb-offline').hidden = !on;
+    $('zb-body').toggleAttribute('inert', on);
     $('zb-retry').textContent = '\u91CD\u8BD5\u8FDE\u63A5';
     $('zb-fab').title = on ? 'ZCode Beautify \u2014 \u7F8E\u5316\u670D\u52A1\u672A\u8FD0\u884C' : 'ZCode Beautify';
     if (on) {
@@ -118058,20 +119675,24 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         setListUI(c.listPaging || {});
         setFabUI(c.fabLook || {}, c.fabImageUrl || '');
         setComponentUI(c.componentLook || {});
+        // Prism: skip the echo while a local edit's push is still in flight,
+        // or the beat would snap controls back to the previous value.
+        if (Date.now() > prismLocalUntil) setPrismUI(c.prism || {});
         $('zb-fit') && applyFitLabel($('zb-fit'), c.fit || 'cover');
         var sc = document.getElementById('zb-startup-clean');
         if (sc) sc.checked = c.startupClean !== false;
         var uw = document.getElementById('zb-updater-wp');
         if (uw) uw.checked = c.showOnUpdater === true;
         var resetBtn = $('zb-reset');
-        if (c.wallpaperSet) {
+        var prismOn = !!(c.prism && c.prism.enabled);
+        if (c.wallpaperSet || prismOn) {
           resetBtn.textContent = '\u8FD8\u539F\u5916\u89C2';
           resetBtn.setAttribute('data-mode', 'reset');
-          resetBtn.title = '\u79FB\u9664\u58C1\u7EB8\u4E0E\u914D\u8272,\u8FD8\u539F ZCode \u9ED8\u8BA4\u5916\u89C2(\u58C1\u7EB8\u4F1A\u88AB\u8BB0\u4F4F,\u53EF\u518D\u6B21\u6062\u590D)';
+          resetBtn.title = '\u79FB\u9664\u58C1\u7EB8\u4E0E Prism \u914D\u8272,\u8FD8\u539F ZCode \u9ED8\u8BA4\u5916\u89C2(\u539F\u5916\u89C2\u4F1A\u88AB\u8BB0\u4F4F,\u53EF\u518D\u6B21\u6062\u590D)';
         } else if (c.hasBackup) {
-          resetBtn.textContent = '\u6062\u590D\u58C1\u7EB8';
+          resetBtn.textContent = '\u6062\u590D\u5916\u89C2';
           resetBtn.setAttribute('data-mode', 'restore');
-          resetBtn.title = '\u4ECE\u5907\u4EFD\u6062\u590D\u4F60\u4E4B\u524D\u7684\u58C1\u7EB8\u4E0E\u914D\u8272';
+          resetBtn.title = '\u4ECE\u5907\u4EFD\u6062\u590D\u4F60\u4E4B\u524D\u7684\u58C1\u7EB8 / Prism \u914D\u8272';
         } else {
           resetBtn.textContent = '\u8FD8\u539F\u5916\u89C2';
           resetBtn.setAttribute('data-mode', 'reset');
@@ -118090,6 +119711,113 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         }
       })
       .catch(function () { setOffline(true); });
+  }
+
+  // --- Prism \u4E3B\u9898 -----------------------------------------------------------
+  // State is a full normalized-shaped object; every control mutates one field
+  // and pushes the whole thing (the serve-side normalizer validates/merges it
+  // exactly like a config import or MCP apply_options patch).
+  var prismState = PRISM_DEFAULTS;
+  var prismPushTimer = null;
+  var prismLocalUntil = 0;
+  function prismMerge(p) {
+    var out = {};
+    for (var k in PRISM_DEFAULTS) {
+      out[k] = (p && Object.prototype.hasOwnProperty.call(p, k) && p[k] !== undefined) ? p[k] : PRISM_DEFAULTS[k];
+    }
+    return out;
+  }
+  function prismSeg(attr, value) {
+    var els = document.querySelectorAll('#zb-prism-body [' + attr + ']');
+    for (var i = 0; i < els.length; i++) els[i].setAttribute('data-on', els[i].getAttribute(attr) === String(value) ? '1' : '0');
+  }
+  function setPrismUI(p) {
+    if (!$('zb-prism-on')) return;
+    prismState = prismMerge(p);
+    $('zb-prism-on').checked = prismState.enabled === true;
+    $('zb-prism-body').hidden = prismState.enabled !== true;
+    prismSeg('data-prism-palette', prismState.palette);
+    prismSeg('data-prism-accent', prismState.accentTone);
+    prismSeg('data-prism-corner', prismState.cornerStyle);
+    prismSeg('data-prism-ambient', prismState.ambientIntensity);
+    prismSeg('data-prism-aura-style', prismState.darkAuraStyle);
+    prismSeg('data-prism-aura', prismState.darkAura);
+    prismSeg('data-prism-motion', prismState.motionLevel);
+    $('zb-prism-chat-font').value = prismState.chatFont;
+    $('zb-prism-code-font').value = prismState.codeFont;
+    $('zb-prism-chat-font-custom').value = prismState.chatFontCustom || '';
+    $('zb-prism-code-font-custom').value = prismState.codeFontCustom || '';
+    $('zb-prism-chat-font-custom').disabled = prismState.chatFont !== 'custom';
+    $('zb-prism-code-font-custom').disabled = prismState.codeFont !== 'custom';
+    $('zb-prism-lig').checked = prismState.codeLigatures === true;
+    $('zb-prism-conv-ripple').value = prismState.convRipple;
+    $('zb-prism-home-glow').checked = prismState.homeGlow === true;
+    $('zb-prism-home-ripple').checked = prismState.homeRipple === true;
+    $('zb-prism-smooth-caret').checked = prismState.smoothCaret === true;
+    $('zb-prism-sidebar-compact').checked = prismState.sidebarCompact === true;
+    $('zb-prism-ignore-rm').checked = prismState.ignoreReducedMotion === true;
+  }
+  function pushPrism() {
+    prismLocalUntil = Date.now() + 1400;
+    clearTimeout(prismPushTimer);
+    prismPushTimer = setTimeout(function () {
+      post('/api/config', { prism: prismState }, function (d) {
+        if (d && d.error) { status(d.error); return; }
+        status(d && d.windows > 0 ? 'Prism \u5DF2\u5E94\u7528' : 'Prism \u5DF2\u4FDD\u5B58(\u5BA2\u6237\u7AEF\u672A\u8FDE\u63A5)');
+      });
+    }, 220);
+  }
+  function applyPrismPreset(id) {
+    var preset = PRISM_PRESETS[id];
+    if (!preset) return;
+    for (var k in preset) prismState[k] = preset[k];
+    setPrismUI(prismState);
+    pushPrism();
+  }
+  if ($('zb-prism-on')) {
+  $('zb-prism-on').addEventListener('change', function () {
+    prismState.enabled = this.checked;
+    $('zb-prism-body').hidden = !this.checked;
+    pushPrism();
+  });
+  $('zb-prism-body').addEventListener('click', function (ev) {
+    var t = ev.target;
+    var b = t && t.closest ? t.closest('[data-prism-palette],[data-prism-accent],[data-prism-corner],[data-prism-ambient],[data-prism-aura-style],[data-prism-aura],[data-prism-motion],[data-prism-preset]') : null;
+    if (!b) return;
+    if (b.hasAttribute('data-prism-preset')) { applyPrismPreset(b.getAttribute('data-prism-preset')); return; }
+    if (b.hasAttribute('data-prism-palette')) prismState.palette = b.getAttribute('data-prism-palette');
+    else if (b.hasAttribute('data-prism-accent')) prismState.accentTone = b.getAttribute('data-prism-accent');
+    else if (b.hasAttribute('data-prism-corner')) prismState.cornerStyle = b.getAttribute('data-prism-corner');
+    else if (b.hasAttribute('data-prism-ambient')) prismState.ambientIntensity = Number(b.getAttribute('data-prism-ambient'));
+    else if (b.hasAttribute('data-prism-aura-style')) prismState.darkAuraStyle = b.getAttribute('data-prism-aura-style');
+    else if (b.hasAttribute('data-prism-aura')) prismState.darkAura = b.getAttribute('data-prism-aura');
+    else if (b.hasAttribute('data-prism-motion')) prismState.motionLevel = b.getAttribute('data-prism-motion');
+    setPrismUI(prismState);
+    pushPrism();
+  });
+  $('zb-prism-chat-font').addEventListener('change', function () {
+    prismState.chatFont = this.value;
+    $('zb-prism-chat-font-custom').disabled = this.value !== 'custom';
+    pushPrism();
+  });
+  $('zb-prism-code-font').addEventListener('change', function () {
+    prismState.codeFont = this.value;
+    $('zb-prism-code-font-custom').disabled = this.value !== 'custom';
+    pushPrism();
+  });
+  $('zb-prism-chat-font-custom').addEventListener('input', function () {
+    prismState.chatFontCustom = this.value; pushPrism();
+  });
+  $('zb-prism-code-font-custom').addEventListener('input', function () {
+    prismState.codeFontCustom = this.value; pushPrism();
+  });
+  $('zb-prism-lig').addEventListener('change', function () { prismState.codeLigatures = this.checked; pushPrism(); });
+  $('zb-prism-conv-ripple').addEventListener('change', function () { prismState.convRipple = this.value; pushPrism(); });
+  $('zb-prism-home-glow').addEventListener('change', function () { prismState.homeGlow = this.checked; pushPrism(); });
+  $('zb-prism-home-ripple').addEventListener('change', function () { prismState.homeRipple = this.checked; pushPrism(); });
+  $('zb-prism-smooth-caret').addEventListener('change', function () { prismState.smoothCaret = this.checked; pushPrism(); });
+  $('zb-prism-sidebar-compact').addEventListener('change', function () { prismState.sidebarCompact = this.checked; pushPrism(); });
+  $('zb-prism-ignore-rm').addEventListener('change', function () { prismState.ignoreReducedMotion = this.checked; pushPrism(); });
   }
 
   $('zb-blur').addEventListener('input', function () {
@@ -119687,8 +121415,14 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     var card = document.getElementById(cardId);
     if (!card) return;
     var title = card.querySelector('.zb-card-title');
+    var button = title.querySelector('.zb-fold');
+    var content = card.querySelector('.zb-collapse-inner');
+    content.id = cardId + '-content';
+    button.setAttribute('aria-controls', content.id);
     var apply = function (collapsed) {
       card.classList.toggle('zb-collapsed', collapsed);
+      content.toggleAttribute('inert', collapsed);
+      button.setAttribute('aria-expanded', String(!collapsed));
       title.title = collapsed ? '\u5C55\u5F00' : '\u6298\u53E0';
     };
     var saved = null;
@@ -120736,15 +122470,32 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     // per-library row limits after the rebuild settles.
     setTimeout(function () { if (typeof applyLibRows === 'function') applyLibRows(); }, 350);
   }
-  var ZB_TABS = ['main', 'look', 'chat', 'sched', 'settings', 'about'];
-  // WorkBuddy-only pane; added at its visual position (after \u804A\u5929).
-  if (IS_WB) ZB_TABS.splice(3, 0, 'components');
+  var navTabs = Array.from($('zb-tabs').querySelectorAll('.zb-tab'));
+  var ZB_TABS = navTabs.map(function (tab) { return tab.getAttribute('data-tab'); });
+  var pageDescriptions = {
+    main: '\u7BA1\u7406\u56FE\u7247\u3001\u52A8\u6001\u58C1\u7EB8\u548C\u6700\u8FD1\u4F7F\u7528\u8BB0\u5F55\u3002',
+    look: '\u8C03\u6574\u58C1\u7EB8\u7684\u6E05\u6670\u5EA6\u3001\u4EAE\u5EA6\u548C\u754C\u9762\u914D\u8272\u3002',
+    chat: '\u5FAE\u8C03\u5BF9\u8BDD\u5E03\u5C40\u3001\u6D88\u606F\u6C14\u6CE1\u548C\u72B6\u6001\u56FE\u6807\u3002',
+    components: '\u5FAE\u8C03\u4FA7\u680F\u3001\u8F93\u5165\u533A\u548C\u5DE5\u5177\u5361\u7247\u3002',
+    sched: '\u7528\u64AD\u653E\u65B9\u6848\u5B89\u6392\u58C1\u7EB8\u5207\u6362\u3002',
+    settings: '\u5907\u4EFD\u914D\u7F6E\u5E76\u8C03\u6574\u63D2\u4EF6\u7684\u884C\u4E3A\u3002',
+    about: '\u67E5\u770B\u7248\u672C\u3001\u9879\u76EE\u6765\u6E90\u548C\u670D\u52A1\u72B6\u6001\u3002'
+  };
+  var activeTab = 'main';
   function switchTab(name) {
     if (ZB_TABS.indexOf(name) < 0) name = 'main';
-    var tabs = document.querySelectorAll('.zb-tab');
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].setAttribute('data-active', tabs[i].getAttribute('data-tab') === name ? '1' : '0');
+    for (var i = 0; i < navTabs.length; i++) {
+      var tab = navTabs[i];
+      var selected = ZB_TABS[i] === name;
+      tab.setAttribute('data-active', selected ? '1' : '0');
+      if (selected) {
+        tab.setAttribute('aria-current', 'page');
+        $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
+      } else tab.removeAttribute('aria-current');
     }
+    $('zb-page-desc').textContent = pageDescriptions[name];
+    if (activeTab !== name) $('zb-body').scrollTop = 0;
+    activeTab = name;
     var pane = null;
     for (var p = 0; p < ZB_TABS.length; p++) {
       var el = $('zb-tab-' + ZB_TABS[p]);
@@ -120779,13 +122530,17 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   $('zb-close').addEventListener('click', function () {
     if (!$('zb-panel').hidden) $('zb-fab').click();
   });
-  // Sidebar search: live-filter the nav items, like the reference sidebar.
+  // Search filters the visible client's categories without changing the open page.
   $('zb-nav-search').addEventListener('input', function () {
     var q = this.value.trim().toLowerCase();
-    var items = document.querySelectorAll('#zb-tabs .zb-tab');
-    for (var i = 0; i < items.length; i++) {
-      items[i].style.display = !q || (items[i].textContent || '').toLowerCase().indexOf(q) >= 0 ? '' : 'none';
-    }
+    var found = false;
+    navTabs.forEach(function (tab) {
+      var label = tab.querySelector('.zb-tab-label').textContent.toLowerCase();
+      var matches = !q || label.indexOf(q) >= 0;
+      tab.style.display = matches ? '' : 'none';
+      found = found || matches;
+    });
+    $('zb-nav-empty').hidden = found;
   });
 
   // --- \u5173\u4E8E page: plugin identity + live serve status -------------------------
@@ -121015,10 +122770,16 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     btn.setAttribute('aria-haspopup', 'listbox');
     btn.setAttribute('aria-expanded', 'false');
     if (sel.title) btn.title = sel.title;
-    btn.style.minWidth = Math.min(300, Math.max(96, Math.ceil(wmax) + 38)) + 'px';
+    btn.style.setProperty('--zb-dd-width', Math.min(300, Math.max(96, Math.ceil(wmax) + 38)) + 'px');
     btn.innerHTML = '<span class="zb-dd-val"></span>'
       + '<span class="zb-dd-chev"><svg width="10" height="10" viewBox="0 0 10 10" fill="none">'
       + '<path d="M2 3.5 L5 6.5 L8 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+    var labelledBy = sel.getAttribute('aria-labelledby');
+    if (labelledBy && btn.id) {
+      var valueId = btn.id + '-value';
+      btn.querySelector('.zb-dd-val').id = valueId;
+      btn.setAttribute('aria-labelledby', labelledBy + ' ' + valueId);
+    }
     sel.parentNode.insertBefore(btn, sel);
     sel.classList.add('zb-dd-src');
     // The popup lives on <body>: #zb-panel is overflow:hidden and would clip
@@ -121327,6 +123088,8 @@ var init_panelScript = __esm({
     "use strict";
     init_version();
     init_bubbleRecipes();
+    init_prism();
+    init_classicPanelCss();
     init_startupProbe();
     PANEL_ROOT_ID = "zcode-beautify-panel-root";
   }
@@ -122148,6 +123911,10 @@ function publicConfig(config) {
     bubbleLook: normalizeBubbleLook(config.bubbleLook),
     // 组件精修 (WorkBuddy-only): normalized look for the panel's 组件 tab.
     componentLook: normalizeComponentLook(config.componentLook),
+    // Prism 主题: normalized options for the 外观 tab. WorkBuddy hides the
+    // section in the panel and buildPayload forces it off, but the stored
+    // object is echoed so a config round-trip never loses the user's choices.
+    prism: normalizePrism(config.prism),
     // 运行中图标: normalized look plus the RESOLVED paint URL so the panel can
     // preview exactly what the sidebar will show ("" = stock spinner). The
     // 完成未读 / 出错 slots get their own resolved preview URLs.
@@ -122247,6 +124014,9 @@ function sanitize(body) {
   if (body?.componentLook && typeof body.componentLook === "object") {
     out.componentLook = normalizeComponentLook(body.componentLook);
   }
+  if (body?.prism && typeof body.prism === "object") {
+    out.prism = normalizePrism(body.prism);
+  }
   if (body?.taskSpinnerLook && typeof body.taskSpinnerLook === "object") {
     out.taskSpinnerLook = normalizeTaskSpinnerLook(body.taskSpinnerLook);
   }
@@ -122339,6 +124109,7 @@ async function holdSession(target2, config, apiPort, opts = {}) {
     videoVolume: payload.videoVolume,
     chatLook: payload.chatLook,
     bubbleLook: payload.bubbleLook,
+    prism: payload.prism,
     spinnerLook: payload.taskSpinnerLook,
     chatLoadLook: payload.chatLoadLook,
     listPaging: payload.listPaging,
@@ -122402,6 +124173,7 @@ async function pushConfigToSessions(config) {
     videoVolume: payload.videoVolume,
     chatLook: payload.chatLook,
     bubbleLook: payload.bubbleLook,
+    prism: payload.prism,
     spinnerLook: payload.taskSpinnerLook,
     chatLoadLook: payload.chatLoadLook,
     listPaging: payload.listPaging,
@@ -122834,7 +124606,7 @@ async function startServe(opts) {
       }
       if (req.method === "POST" && url.pathname === "/api/reset") {
         const stored = loadConfig();
-        if (stored.wallpaperPath && fs16.existsSync(stored.wallpaperPath)) {
+        if (stored.wallpaperPath && fs16.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
           fs16.mkdirSync(dataDir(), { recursive: true });
           fs16.writeFileSync(backupFile(), JSON.stringify(stored));
         }
@@ -122860,6 +124632,10 @@ async function startServe(opts) {
           mediaType: void 0,
           sceneHash: void 0,
           sceneVideoUrl: void 0,
+          // Restore-default also leaves Prism: the fixed palette is part of the
+          // look being cleared. The backup above keeps the options for
+          // /api/restore.
+          prism: { ...normalizePrism(stored.prism), enabled: false },
           ...cleared ? { rotation: cleared } : {}
         };
         saveConfig(resetCfg);
@@ -123416,7 +125192,10 @@ async function startServe(opts) {
             wallpaperPath: stored.wallpaperPath,
             mediaType: stored.mediaType,
             sceneHash: stored.sceneHash,
-            rotation: normalizeRotation(stored.rotation)
+            rotation: normalizeRotation(stored.rotation),
+            // Prism 主题 rides the same export/import contract as the rest of
+            // the appearance (sanitize() validates on import).
+            prism: normalizePrism(stored.prism)
           }
         });
         return;
@@ -124056,6 +125835,7 @@ var init_server = __esm({
     init_cdp();
     init_inject();
     init_componentLook();
+    init_prism();
     init_monet();
     init_material_color_utilities();
     init_panelScript();
@@ -124108,6 +125888,7 @@ var init_server = __esm({
 init_inject();
 init_launch();
 init_session();
+init_prism();
 init_target();
 import fs17 from "node:fs";
 import path17 from "node:path";
@@ -124136,6 +125917,14 @@ Commands:
     --sidebar-dim <0-100>        Extra-darken the left sidebar (default 0)
     --fit <mode>                 cover | contain | smart (default cover)
     --no-monet                   Keep the client's original colors
+    --prism                      Enable the Prism fixed-palette theme (ZCode)
+    --no-prism                   Disable Prism, restoring wallpaper/Monet look
+    --prism-palette <name>       obsidian | warm | crystal | alabaster
+    --prism-accent <name>        follow | cobalt | iris | amber | mono
+    --prism-corner <name>        sharp | balanced | soft
+    --prism-motion <name>        off | subtle | standard | ultra
+    --prism-preset <name>        ultra | focus | eco (scene preset; only its
+                                 own fields change, explicit flags win)
     --port <N>                   CDP port (default 9222)
   apply-scene <pkg-or-dir> [options]
                                  Import a Wallpaper Engine scene wallpaper,
@@ -124144,7 +125933,7 @@ Commands:
                                  Wallpaper Engine + ffmpeg 5+; a running
                                  'serve' is needed for motion (otherwise the
                                  poster frame is applied).
-  colors [--port N]              Re-apply stored theme without wallpaper change
+  colors [--port N] [--prism*]    Re-apply stored theme without wallpaper change
   reset [--port N]               Remove wallpaper and color overrides
   status [--port N]              Show CDP reachability and renderer targets
   watch [--port N]               Watch mode: re-inject whenever the app (re)starts
@@ -124177,6 +125966,33 @@ async function main() {
     return i2 >= 0 && i2 + 1 < rest.length ? rest[i2 + 1] : void 0;
   };
   const has = (name) => rest.includes(name);
+  const prismPatch = () => {
+    const patch = {};
+    const preset = flag("--prism-preset");
+    if (preset) {
+      if (!(preset in PRISM_PRESETS)) {
+        console.error(`unknown --prism-preset "${preset}" (expected ${Object.keys(PRISM_PRESETS).join(" | ")})`);
+        process.exitCode = 1;
+        return void 0;
+      }
+      Object.assign(patch, PRISM_PRESETS[preset]);
+    }
+    if (has("--prism"))
+      patch.enabled = true;
+    if (has("--no-prism"))
+      patch.enabled = false;
+    for (const [flagName, key] of [
+      ["--prism-palette", "palette"],
+      ["--prism-accent", "accentTone"],
+      ["--prism-corner", "cornerStyle"],
+      ["--prism-motion", "motionLevel"]
+    ]) {
+      const v = flag(flagName);
+      if (v !== void 0)
+        patch[key] = v;
+    }
+    return Object.keys(patch).length ? patch : void 0;
+  };
   const requested = flag("--target");
   if (requested && !["zcode", "workbuddy", "auto"].includes(requested)) {
     console.error(`unknown --target "${requested}" (expected zcode | workbuddy | auto)`);
@@ -124276,7 +126092,8 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
           dim: Number(flag("--dim") ?? 25),
           sidebarDim: Number(flag("--sidebar-dim") ?? 0),
           monet: !has("--no-monet"),
-          fit: flag("--fit")
+          fit: flag("--fit"),
+          prism: prismPatch()
         });
         console.log(`Applied wallpaper + theme to ${windows} window(s).`);
         break;
@@ -124297,6 +126114,7 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
           sidebarDim: Number(flag("--sidebar-dim") ?? 0),
           monet: !has("--no-monet"),
           fit: flag("--fit"),
+          prism: prismPatch(),
           onProgress: (stage, detail) => console.log(`  [${stage}]${detail ? ` ${detail}` : ""}`)
         });
         console.log(`Scene ${scene.fromCache ? "loaded from cache" : "imported"} (${scene.hash.slice(0, 8)}) and applied to ${windows} window(s).`);
@@ -124308,7 +126126,7 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
       case "colors": {
         gateNotice();
         const { applyColorsOnly: applyColorsOnly2 } = await Promise.resolve().then(() => (init_session(), session_exports));
-        const windows = await applyColorsOnly2({ port });
+        const windows = await applyColorsOnly2({ port, prism: prismPatch() });
         console.log(`Re-applied theme to ${windows} window(s).`);
         break;
       }

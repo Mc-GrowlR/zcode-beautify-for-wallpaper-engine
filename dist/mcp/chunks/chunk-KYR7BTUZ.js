@@ -4,7 +4,7 @@ import {
 } from "./chunk-XDXOEJP4.js";
 
 // dist/version.js
-var VERSION = "6.4.2";
+var VERSION = "6.5.0";
 
 // dist/core/launch.js
 import { execFile, spawn } from "node:child_process";

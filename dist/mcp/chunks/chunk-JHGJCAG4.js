@@ -4,7 +4,7 @@ import {
 } from "./chunk-ZTWRHNUW.js";
 import {
   dataDir
-} from "./chunk-MD6HZCPF.js";
+} from "./chunk-KYR7BTUZ.js";
 
 // dist/core/scenePipeline.js
 import fs3 from "node:fs";

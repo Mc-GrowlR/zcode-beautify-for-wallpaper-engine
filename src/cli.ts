@@ -18,6 +18,7 @@ import { applyToZCode, type BeautifyConfig } from "./core/inject.js";
 import type { ApplyOptions } from "./core/session.js";
 import { ensureExperimentalGate, experimentalEnabled, launchApp, loadConfig, dataDir } from "./core/launch.js";
 import { applyWallpaper, resetAppearance } from "./core/session.js";
+import { PRISM_PRESETS, type PrismConfig } from "./core/prism.js";
 import { setTarget, target } from "./core/target.js";
 
 const USAGE = `zcode-beautify <command> [options]
@@ -45,6 +46,14 @@ Commands:
     --sidebar-dim <0-100>        Extra-darken the left sidebar (default 0)
     --fit <mode>                 cover | contain | smart (default cover)
     --no-monet                   Keep the client's original colors
+    --prism                      Enable the Prism fixed-palette theme (ZCode)
+    --no-prism                   Disable Prism, restoring wallpaper/Monet look
+    --prism-palette <name>       obsidian | warm | crystal | alabaster
+    --prism-accent <name>        follow | cobalt | iris | amber | mono
+    --prism-corner <name>        sharp | balanced | soft
+    --prism-motion <name>        off | subtle | standard | ultra
+    --prism-preset <name>        ultra | focus | eco (scene preset; only its
+                                 own fields change, explicit flags win)
     --port <N>                   CDP port (default 9222)
   apply-scene <pkg-or-dir> [options]
                                  Import a Wallpaper Engine scene wallpaper,
@@ -53,7 +62,7 @@ Commands:
                                  Wallpaper Engine + ffmpeg 5+; a running
                                  'serve' is needed for motion (otherwise the
                                  poster frame is applied).
-  colors [--port N]              Re-apply stored theme without wallpaper change
+  colors [--port N] [--prism*]    Re-apply stored theme without wallpaper change
   reset [--port N]               Remove wallpaper and color overrides
   status [--port N]              Show CDP reachability and renderer targets
   watch [--port N]               Watch mode: re-inject whenever the app (re)starts
@@ -87,6 +96,31 @@ async function main(): Promise<void> {
     return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
   };
   const has = (name: string): boolean => rest.includes(name);
+  /** Prism flags → partial config (merged over the stored object downstream). */
+  const prismPatch = (): Partial<PrismConfig> | undefined => {
+    const patch: Record<string, unknown> = {};
+    const preset = flag("--prism-preset");
+    if (preset) {
+      if (!(preset in PRISM_PRESETS)) {
+        console.error(`unknown --prism-preset "${preset}" (expected ${Object.keys(PRISM_PRESETS).join(" | ")})`);
+        process.exitCode = 1;
+        return undefined;
+      }
+      Object.assign(patch, PRISM_PRESETS[preset as keyof typeof PRISM_PRESETS]);
+    }
+    if (has("--prism")) patch.enabled = true;
+    if (has("--no-prism")) patch.enabled = false;
+    for (const [flagName, key] of [
+      ["--prism-palette", "palette"],
+      ["--prism-accent", "accentTone"],
+      ["--prism-corner", "cornerStyle"],
+      ["--prism-motion", "motionLevel"],
+    ] as const) {
+      const v = flag(flagName);
+      if (v !== undefined) patch[key] = v;
+    }
+    return Object.keys(patch).length ? (patch as Partial<PrismConfig>) : undefined;
+  };
 
   // Resolve the target before anything touches dataDir() / tokens / ports.
   const requested = flag("--target");
@@ -203,6 +237,7 @@ async function main(): Promise<void> {
           sidebarDim: Number(flag("--sidebar-dim") ?? 0),
           monet: !has("--no-monet"),
           fit: flag("--fit") as ApplyOptions["fit"],
+          prism: prismPatch(),
         });
         console.log(`Applied wallpaper + theme to ${windows} window(s).`);
         break;
@@ -223,6 +258,7 @@ async function main(): Promise<void> {
           sidebarDim: Number(flag("--sidebar-dim") ?? 0),
           monet: !has("--no-monet"),
           fit: flag("--fit") as ApplyOptions["fit"],
+          prism: prismPatch(),
           onProgress: (stage, detail) => console.log(`  [${stage}]${detail ? ` ${detail}` : ""}`),
         });
         console.log(`Scene ${scene.fromCache ? "loaded from cache" : "imported"} (${scene.hash.slice(0, 8)}) and applied to ${windows} window(s).`);
@@ -234,7 +270,7 @@ async function main(): Promise<void> {
       case "colors": {
         gateNotice();
         const { applyColorsOnly } = await import("./core/session.js");
-        const windows = await applyColorsOnly({ port });
+        const windows = await applyColorsOnly({ port, prism: prismPatch() });
         console.log(`Re-applied theme to ${windows} window(s).`);
         break;
       }

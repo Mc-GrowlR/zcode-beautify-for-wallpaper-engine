@@ -89,6 +89,8 @@ const SCRIPT = buildPanelScript(9223, "t11-token", false);
   // <style>); pane ids are composed at runtime (zb-tab-<name>) and checked
   // explicitly above.
   const external = new Set(["zcode-beautify-wallpaper", "zcode-beautify-style", "zcode-beautify-panel-style",
+    // The classic skin's second <style>, also created at runtime.
+    "zcode-beautify-panel-style-classic",
     // ZCode 4.0's own startup overlay, read-only by the startup probe.
     "loading"]);
   const missing = [...referenced].filter((id) => !htmlIds.has(id) && !external.has(id) && !id.startsWith("zb-tab-"));
@@ -105,6 +107,15 @@ const SCRIPT = buildPanelScript(9223, "t11-token", false);
   }
   check("panel is a column window with FIXED height (pages never resize it)",
     SCRIPT.includes("flex-direction: column") && SCRIPT.includes("width: min(680px") && SCRIPT.includes("height: min(620px") && !SCRIPT.includes("max-height: min(620px"));
+  // Panel skin switch: a second stylesheet carries the pre-restyle classic
+  // look; the 通用 page owns the picker. Both must survive into the injected
+  // script (the classic CSS travels as a JSON string).
+  check("classic skin stylesheet is registered", SCRIPT.includes("'zcode-beautify-panel-style-classic'"));
+  check("skin picker lives on the 通用 page",
+    SCRIPT.includes('id="zb-panel-style-seg"') && SCRIPT.includes('data-panel-style="classic"') && SCRIPT.includes('data-panel-style="gpt"'));
+  check("classic skin keeps its original chrome",
+    SCRIPT.includes("#zb-side-brand {") && SCRIPT.includes(".zb-page-head { display: none; }") && SCRIPT.includes("--zb-accent: #7aa2f7"));
+  check("classic skin ships both icon sets", SCRIPT.includes('class="zb-ico zb-ico-old"') && SCRIPT.includes('class="zb-ico zb-ico-new"'));
   // Short pages must not show raw blank below the last card: the visible
   // pane's last block stretches so its card runs to the bottom edge. Blocks
   // live inside pane divs (not directly under #zb-body), and the pane flex
@@ -297,12 +308,51 @@ check("chat slider label formatted 0..1", $id("zb-chat-dim-val").textContent ===
 check("storage line rendered", $id("zb-storage-text").textContent === "2.0 MB 缓存");
 check("rotation status line rendered", $id("zb-rot-state").textContent === "未启用");
 
+// Panel skin switch: 通用 → 面板外观, classic sheet toggled by media attr.
+{
+  const classicSheet = doc.getElementById("zcode-beautify-panel-style-classic") as HTMLStyleElement;
+  check("classic stylesheet injected but dormant", !!classicSheet && classicSheet.media === "not all");
+  check("default skin is the new look",
+    $id("zb-panel").getAttribute("data-zb-panel-style") === "gpt" || !w.localStorage.getItem("zcode-beautify:panel-style"));
+  tabButton("通用").click();
+  await sleep(60);
+  const seg = $id("zb-panel-style-seg");
+  const styleBtn = (name: string) => seg.querySelector<HTMLButtonElement>(`[data-panel-style="${name}"]`)!;
+  check("skin row marks the active skin",
+    styleBtn("gpt").getAttribute("data-on") === "1" && styleBtn("gpt").getAttribute("aria-pressed") === "true" &&
+    styleBtn("classic").getAttribute("data-on") === "0");
+  styleBtn("classic").click();
+  check("classic switch enables the classic sheet",
+    classicSheet.media === "all" && $id("zb-panel").getAttribute("data-zb-panel-style") === "classic");
+  check("classic choice persisted", w.localStorage.getItem("zcode-beautify:panel-style") === "classic");
+  check("skin buttons follow the switch",
+    styleBtn("classic").getAttribute("data-on") === "1" && styleBtn("gpt").getAttribute("data-on") === "0");
+  check("switch reports in the status bar", $id("zb-status").textContent!.includes("经典"));
+  // Another window writes the same localStorage area → the open panel follows.
+  const sync = new dom.window.Event("storage");
+  Object.defineProperties(sync, {
+    key: { value: "zcode-beautify:panel-style" },
+    newValue: { value: "gpt" },
+  });
+  dom.window.dispatchEvent(sync);
+  check("cross-window skin change syncs the open panel",
+    classicSheet.media === "not all" && $id("zb-panel").getAttribute("data-zb-panel-style") === "gpt");
+  styleBtn("classic").click();
+  styleBtn("gpt").click();
+  check("switching back restores the new skin",
+    classicSheet.media === "not all" && $id("zb-panel").getAttribute("data-zb-panel-style") === "gpt" &&
+    w.localStorage.getItem("zcode-beautify:panel-style") === "gpt");
+}
+
 // navigation
 tabButton("外观").click();
 await sleep(60);
 check("look pane visible, others hidden",
   !$id("zb-tab-look").hidden && $id("zb-tab-main").hidden && $id("zb-tab-chat").hidden && $id("zb-tab-sched").hidden && $id("zb-tab-settings").hidden && $id("zb-tab-about").hidden);
 check("active nav highlight follows", tabButton("外观").getAttribute("data-active") === "1");
+check("page heading follows the active category", $id("zb-page-title").textContent === "外观");
+check("the selected category is exposed to assistive tech",
+  tabButton("外观").getAttribute("aria-current") === "page" && !tabButton("壁纸").hasAttribute("aria-current"));
 check("tab choice persisted", w.localStorage.getItem("zcode-beautify:tab") === "look");
 
 // custom <select> dropdowns: only panel-internal scrolls may close the list.
@@ -331,18 +381,25 @@ search.value = "聊";
 fire(search, "input");
 check("search narrows nav to 聊天",
   tabButton("聊天").style.display !== "none" && tabButton("壁纸").style.display === "none" && tabButton("外观").style.display === "none");
+search.value = "没有这个分类";
+fire(search, "input");
+check("no matching categories leaves the current page open", !$id("zb-nav-empty").hidden && !$id("zb-tab-look").hidden);
 search.value = "";
 fire(search, "input");
 check("clearing search restores all nav items",
-  Array.from(doc.querySelectorAll<HTMLElement>(".zb-tab")).every((b) => b.style.display !== "none"));
+  $id("zb-nav-empty").hidden && Array.from(doc.querySelectorAll<HTMLElement>(".zb-tab")).every((b) => b.style.display !== "none"));
 
 // fold blocks (title sits OUTSIDE the card now)
 const scenesTitle = doc.querySelector("#zb-card-scenes .zb-card-title") as HTMLElement;
+const scenesFold = scenesTitle.querySelector<HTMLButtonElement>("button.zb-fold")!;
+const scenesContent = $id(scenesFold.getAttribute("aria-controls")!);
 scenesTitle.click();
 check("title click folds the scenes block", $id("zb-card-scenes").classList.contains("zb-collapsed"));
+check("folded content is removed from keyboard navigation", scenesFold.getAttribute("aria-expanded") === "false" && scenesContent.hasAttribute("inert"));
 check("fold state persisted", w.localStorage.getItem("zcode-beautify:fold-scenes") === "1");
-scenesTitle.click();
-check("second click unfolds", !$id("zb-card-scenes").classList.contains("zb-collapsed"));
+scenesFold.click();
+check("native fold button unfolds and restores keyboard navigation",
+  !$id("zb-card-scenes").classList.contains("zb-collapsed") && scenesFold.getAttribute("aria-expanded") === "true" && !scenesContent.hasAttribute("inert"));
 
 // ✕ close + reopen restores the last page
 $id("zb-close").click();
@@ -360,7 +417,9 @@ w.__zbTimers = [];
 // slider tuning: live label + preview var + debounced POST
 // (wait for switchTab's refresh() to land first — a human cannot outrun it,
 // and firing input before it resolves would post the pre-refresh value)
+$id("zb-body").scrollTop = 180;
 tabButton("聊天").click();
+check("changing categories starts at the top of the new page", $id("zb-body").scrollTop === 0);
 await sleep(150);
 input("zb-chat-dim").value = "40";
 fire(input("zb-chat-dim"), "input");
@@ -593,8 +652,14 @@ check("Alt+B toggles the panel", $id("zb-panel").hidden === !hiddenBeforeAltB);
 // per keypress — toggles cancel by parity and Alt+B "worked randomly"
 // (observed 23 live). The generation guard keeps exactly one active.
 {
+  // A persisted classic choice must survive the rebuild: every serve restart
+  // re-creates both style tags, so the preference is read at mount time.
+  w.localStorage.setItem("zcode-beautify:panel-style", "classic");
   w.eval(SCRIPT); // second generation, same document
   await sleep(150);
+  const rebuiltClassic = doc.getElementById("zcode-beautify-panel-style-classic") as HTMLStyleElement;
+  check("re-injection restores the persisted skin",
+    rebuiltClassic.media === "all" && $id("zb-panel").getAttribute("data-zb-panel-style") === "classic");
   const clicks = await new Promise<number>((res) => {
     let n = 0;
     const cnt = (e: Event) => { if ((e.target as HTMLElement).id === "zb-fab") n++; };

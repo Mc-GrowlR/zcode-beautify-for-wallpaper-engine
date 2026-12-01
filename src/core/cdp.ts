@@ -6,10 +6,12 @@
  */
 
 import { bubbleRecipes, rewriteCustomBubbleCss, BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL } from "./bubbleRecipes.js";
+import { buildPrismEngineScript, DEFAULT_PRISM } from "./prism.js";
 import { TARGETS, target, type AppTarget } from "./target.js";
 import { startupProbeJs } from "./startupProbe.js";
 // Type-only: erased at compile time, so no runtime cycle with inject.js.
 import type { BubbleLookConfig } from "./inject.js";
+import type { PrismConfig } from "./prism.js";
 
 export interface CdpTarget {
   id: string;
@@ -167,6 +169,8 @@ export interface InjectionPayload {
   chatLook?: { chatDim: number; maskTop: number; maskBottom: number; frost: number; widthCapRem: number; widthInsetRem: number; perfSmooth: number; hideElapsedDecimal: number; dragResize: number; sessionHover: number; sessionHoverSide: number; sessionHoverMax: number; titleCites: number };
   /** User message bubble look (聊天气泡); absent/preset default = stock. */
   bubbleLook?: BubbleLookConfig;
+  /** Prism 主题 options; `enabled: false`/absent keeps the original look. */
+  prism?: PrismConfig;
   /**
    * Session-list running indicator look (运行中图标); `image` is the already
    * resolved paint URL. absent/mode "default" = stock spinner.
@@ -250,6 +254,16 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var MAX_STARTUP_WAIT_MS = 15000;
   var runBootstrapBody = function() {
   if (!window.__zcodeBeautify) window.__zcodeBeautify = {};
+  // Prism follow-model fallback: capture the HOST accent BEFORE this
+  // generation's stylesheet is applied (reading it later would return our own
+  // override). Cached for the page lifetime so re-injections keep the original
+  // host/Monet accent instead of drifting to a Prism palette value.
+  if (!window.__zcodeBeautify.hostAccent) {
+    try {
+      window.__zcodeBeautify.hostAccent =
+        (getComputedStyle(document.documentElement).getPropertyValue('--color-primary') || '').trim();
+    } catch (e) {}
+  }
   var VIDEO_SRC = ${JSON.stringify(videoSrc)};
   var WP_IMG = ${JSON.stringify(payload.wallpaperDataUri ?? "")};
   var VOL = Math.max(0, Math.min(100, Math.round(${JSON.stringify(payload.videoVolume ?? 0)})));
@@ -329,6 +343,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var zbHoverRowEl = null;
   var zbHoverRectTop = 0;
   var zbHoverRectLeft = 0;
+  // Turn-tick preview state: the hovered tick's data-turn-id (matched against
+  // a prompt row's mid), and whether the card was opened FROM KEYBOARD focus
+  // (in which case the matched row takes focus once the data lands).
+  var zbHoverTurnMid = '';
+  var zbHoverFocusOpen = false;
+  // Input modality: focusin may open the turn card ONLY when the user reached
+  // the tick with Tab, never when a mouse click merely focused it.
+  var zbHoverKeyNav = false;
   // 标题文件引用 (title file citations) state + tables — top-of-body for the
   // same hoisting reason as the hover slots above: applyChatLook calls into
   // the title engine from the fast paths, before the helper section below
@@ -442,6 +464,11 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // CSS arrives already sanitized and rewritten to the real selectors.
   var RECIPES = ${JSON.stringify(bubbleRecipes(BUBBLE_SELECTOR_REAL))};
   var CUSTOM_CSS = ${JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL))};
+  // Prism 主题 engine: booted BEFORE the fast paths. Motion/follow-model/
+  // ripple/caret options live only in this script (not in the CSS text), so a
+  // changes-only push would otherwise be swallowed by the identity guards and
+  // never reach the renderer. It tears the previous generation down first.
+${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // Volume-only fast path: changing just the audio must not rebuild the
   // video (instant switch would retire + re-create the decoder). VOL must be
   // declared ABOVE this block — it used to sit below the fast path, which
@@ -1244,6 +1271,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     }
     return '';
   }
+  /** Conversation turn tick → its message id (the data-turn-id ANCHOR); ''
+   *  for sidebar rows and anything else. */
+  function zbHoverTurnOf(anchor) {
+    var tid = (anchor && anchor.getAttribute('data-testid')) || '';
+    return tid.indexOf('v4-turn-navigator-item-') === 0
+      ? (anchor.getAttribute('data-turn-id') || '')
+      : '';
+  }
   function zbHoverCardEl() {
     return document.getElementById(MARKER + '-hover-card');
   }
@@ -1254,6 +1289,8 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverCur = '';
     zbHoverPend = '';
     zbHoverRowEl = null;
+    zbHoverTurnMid = '';
+    zbHoverFocusOpen = false;
   }
   function zbHoverScheduleClose() {
     clearTimeout(zbHoverTimer);
@@ -1269,18 +1306,34 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     if (!row) return;
     var id = zbHoverSessionId(row);
     if (!id) return;
+    var turnMid = zbHoverTurnOf(row);
     clearTimeout(zbHoverCloseTimer);
-    if (zbHoverCur === id && card) return;
+    if (zbHoverCur === id && card) {
+      // Same conversation, another TICK: the data is already in the card —
+      // just move the matched marker and re-anchor beside the new tick.
+      // (A sidebar→tick move of the same session upgrades the skin too.)
+      if (turnMid) zbHoverRetarget(card, row, turnMid);
+      return;
+    }
     // mouseover also fires when crossing INTO nested children of the row —
     // the pending delay tracks the session, not the element, so crossing
-    // children never restarts the 300ms timer from zero.
-    if (zbHoverPend === id) return;
+    // children never restarts the 300ms timer from zero. While pending, a
+    // DIFFERENT tick of the same session becomes the anchor, so the card
+    // opens beside the tick the pointer actually rests on.
+    if (zbHoverPend === id) {
+      if (turnMid) {
+        zbHoverRowEl = row;
+        var hrc1 = row.getBoundingClientRect();
+        zbHoverRectTop = hrc1.top; zbHoverRectLeft = hrc1.left;
+      }
+      return;
+    }
     clearTimeout(zbHoverTimer);
     zbHoverPend = id;
     zbHoverRowEl = row;
     var hrc = row.getBoundingClientRect();
     zbHoverRectTop = hrc.top; zbHoverRectLeft = hrc.left;
-    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(row, id); }, 300);
+    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(zbHoverRowEl, id); }, 300);
   }
   function zbHoverOut(e) {
     var card = zbHoverCardEl();
@@ -1292,7 +1345,12 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     }
     var row = zbHoverRow(e.target);
     if (!row) return;
-    if (zbHoverRow(e.relatedTarget) === row) return; // still inside the row
+    var nextRow = zbHoverRow(e.relatedTarget);
+    if (nextRow === row) return; // still inside the row
+    // Crossing the strip from one tick to another of the SAME conversation:
+    // the pointer briefly leaves the old tick; close only when the 180ms
+    // grace runs out without reaching the next tick (zbHoverOver retargets).
+    if (card && nextRow && zbHoverSessionId(nextRow) === zbHoverCur) return;
     if (card && card.contains(e.relatedTarget)) return; // onto the card
     zbHoverScheduleClose();
   }
@@ -1317,16 +1375,131 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   function zbHoverText(t) {
     return String(t == null ? '' : t).replace(/\\s+/g, ' ').trim();
   }
+  /** sessionHoverMax: the card's VISIBLE ROW COUNT (height window, not a
+   *  data cap — every prompt stays rendered and older ones scroll). */
+  function zbHoverMax() {
+    var cap = window.__zcodeBeautify ? Number(window.__zcodeBeautify.hoverMax) : NaN;
+    return Number.isFinite(cap) && cap >= 1 ? Math.min(60, Math.round(cap)) : 10;
+  }
+  /** Height window in px. Turn ticks use the taller 34px rows; the sidebar
+   *  card keeps its 28px rows. Always leaves room for the card's padding and
+   *  border inside the viewport. */
+  function zbHoverWindowHeight(turn) {
+    var rowH = turn ? 34 : 28;
+    var vh = window.innerHeight || 800;
+    var maxH = Math.max(72, Math.min(470, Math.round(vh * 0.56), zbHoverMax() * rowH));
+    return Math.min(maxH, Math.max(72, vh - 80));
+  }
+  /** Mark the prompt row whose message id matches the hovered tick. The
+   *  marker is a narrow accent bar + faint tint; the row is scrolled into
+   *  view. Without a match the list keeps its default (newest-at-bottom)
+   *  scroll position. */
+  function zbHoverMarkTurn(card, mid, scroll) {
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (!list) return null;
+    var rows = list.querySelectorAll('.' + MARKER + '-hov-row');
+    var matched = null;
+    for (var i = 0; i < rows.length; i++) {
+      var on = !!(mid && rows[i].getAttribute('data-mid') === mid);
+      rows[i].classList.toggle(MARKER + '-hov-match', on);
+      if (on) { matched = rows[i]; rows[i].setAttribute('aria-current', 'true'); }
+      else rows[i].removeAttribute('aria-current');
+    }
+    if (scroll) {
+      if (matched) {
+        var top = matched.offsetTop - Math.max(0, (list.clientHeight - matched.offsetHeight) / 2);
+        list.scrollTop = Math.max(0, Math.min(top, list.scrollHeight - list.clientHeight));
+      } else {
+        list.scrollTop = list.scrollHeight;
+      }
+    }
+    return matched;
+  }
+  /** Flip an existing card into the turn-tick skin (a same-session move from
+   *  the sidebar row onto a tick); no-op when already there. */
+  function zbHoverCardTurn(card, on) {
+    if (!card) return;
+    card.classList.toggle(MARKER + '-hov-turn', !!on);
+    if (!on) return;
+    card.setAttribute('role', 'dialog');
+    if (!card.getAttribute('aria-label')) card.setAttribute('aria-label', '轮次标题');
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (!list) return;
+    list.style.maxHeight = zbHoverWindowHeight(true) + 'px';
+    // A card that opened from the sidebar may already hold rows; upgrade them
+    // to the turn card's keyboard contract (new fills do this inline).
+    var rows = list.querySelectorAll('.' + MARKER + '-hov-row');
+    for (var i = 0; i < rows.length; i++) {
+      var full = rows[i].textContent || '';
+      rows[i].setAttribute('title', full);
+      rows[i].setAttribute('role', 'button');
+      rows[i].setAttribute('tabindex', '0');
+      rows[i].setAttribute('aria-label', full);
+    }
+  }
+  /** Same conversation, another tick: retarget the marker + anchor in place. */
+  function zbHoverRetarget(card, row, mid) {
+    zbHoverRowEl = row;
+    var rc = row.getBoundingClientRect();
+    zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    zbHoverTurnMid = mid;
+    zbHoverCardTurn(card, true);
+    zbHoverMarkTurn(card, mid, true);
+    zbHoverPlace(card, rc);
+  }
+  /** Reposition after the async fill changes the card's height. */
+  function zbHoverReposition(card) {
+    if (!card || !zbHoverRowEl || !zbHoverRowEl.isConnected) return;
+    zbHoverPlace(card, zbHoverRowEl.getBoundingClientRect());
+  }
+  /** Focus-only full-title bubble: a single-line row can't show its whole
+   *  title, and ::title is hover-only. Shown only when the row actually
+   *  overflows (short rows already read in full). */
+  function zbHoverTip(card, row, show) {
+    var tip = card.querySelector('.' + MARKER + '-hov-tip');
+    if (!show) { if (tip) tip.remove(); return; }
+    if (!row) return;
+    if (row.scrollWidth <= row.clientWidth + 2) { if (tip) tip.remove(); return; }
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = MARKER + '-hov-tip';
+      card.appendChild(tip);
+    }
+    tip.textContent = row.getAttribute('title') || row.textContent || '';
+    var r = row.getBoundingClientRect();
+    var vw = window.innerWidth, vh = window.innerHeight;
+    tip.style.maxWidth = Math.min(360, vw - 16) + 'px';
+    // Measure the bubble at a neutral left edge FIRST: a fixed box with
+    // width:auto inside this flex card can otherwise shrink to one character.
+    tip.style.left = '8px';
+    var tw = tip.offsetWidth || Math.min(360, vw - 16);
+    tip.style.left = Math.max(8, Math.min(r.left, vw - 8 - tw)) + 'px';
+    // Prefer above the row; flip below when the top edge would leave the view.
+    tip.style.top = '0px';
+    var th = tip.offsetHeight || 0;
+    var top = r.top - th - 6;
+    if (top < 8) top = Math.min(vh - th - 8, r.bottom + 6);
+    tip.style.top = Math.max(8, Math.round(top)) + 'px';
+  }
   function zbHoverFill(card, id, row) {
     var list = card.querySelector('.' + MARKER + '-hov-list');
     if (!list) return;
     zbHoverData(id, function(data) {
       if (zbHoverCur !== id) return; // switched rows / closed meanwhile
+      // Read the skin at FILL time: a same-session sidebar→tick upgrade can
+      // land while the fetch is in flight.
+      var isTurn = card.classList.contains(MARKER + '-hov-turn');
       list.textContent = '';
       // re-seat the sliding indicator (the wipe above detached it)
       var ind2 = document.createElement('div');
       ind2.id = MARKER + '-hover-ind';
       list.appendChild(ind2);
+      var finish = function () {
+        // The async fill can change the card's height (rows/hints); re-place
+        // immediately and once more after the browser settles the layout.
+        zbHoverReposition(card);
+        setTimeout(function () { zbHoverReposition(card); }, 0);
+      };
       if (!data) {
         // serve down / token stale / db unreadable: still useful — the row's
         // marquee carries the FULL untruncated title (tick anchors fall back
@@ -1342,12 +1515,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           var fb = document.createElement('div');
           fb.className = MARKER + '-hov-row';
           fb.textContent = zbHoverText(fbSrc);
+          fb.setAttribute('title', fb.textContent);
           list.appendChild(fb);
         }
         var hint = document.createElement('div');
         hint.className = MARKER + '-hov-hint';
         hint.textContent = '会话概览服务不可用(美化服务未运行)' + (fbSrc ? ',仅显示完整标题' : '');
         list.appendChild(hint);
+        finish();
         return;
       }
       var ps = data.prompts || [];
@@ -1356,18 +1531,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
         empty.className = MARKER + '-hov-hint';
         empty.textContent = '(还没有用户提问)';
         list.appendChild(empty);
+        finish();
         return;
       }
       // 可见行数 (sessionHoverMax) is a WINDOW HEIGHT, not a data cap: every
       // returned prompt stays in the list and older ones are reachable by
       // scrolling. The old implementation sliced to the newest N, so a long
       // session's overview silently lost all earlier questions (user report).
-      var cap = window.__zcodeBeautify ? Number(window.__zcodeBeautify.hoverMax) : NaN;
-      cap = Number.isFinite(cap) && cap >= 1 ? Math.min(60, Math.round(cap)) : 10;
-      // ~28px per single-line row; keep the card compact but tall enough for
-      // at least a few rows, and never taller than the CSS viewport guard.
-      var maxH = Math.max(72, Math.min(470, Math.round((window.innerHeight || 800) * 0.56), cap * 28));
-      list.style.maxHeight = maxH + 'px';
+      list.style.maxHeight = zbHoverWindowHeight(isTurn) + 'px';
       var frag = document.createDocumentFragment();
       var omitted = Math.max(0, Math.round(Number(data.omitted) || 0));
       if (omitted > 0) {
@@ -1381,14 +1552,33 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       for (var i = 0; i < ps.length; i++) {
         var r = document.createElement('div');
         r.className = MARKER + '-hov-row' + (i === ps.length - 1 ? ' ' + MARKER + '-hov-last' : '');
-        r.textContent = zbHoverText(ps[i].text);
+        var full = zbHoverText(ps[i].text);
+        r.textContent = full;
+        r.setAttribute('title', full);
+        // Turn-card rows are keyboard targets: Tab reaches them, Enter/Space
+        // activates the same jump as a click.
+        if (isTurn) {
+          r.setAttribute('role', 'button');
+          r.setAttribute('tabindex', '0');
+          r.setAttribute('aria-label', full);
+        }
         if (ps[i].mid) r.setAttribute('data-mid', ps[i].mid);
         frag.appendChild(r);
       }
       list.appendChild(frag);
-      // Newest sits at the bottom (image spec) — land the scroll there; the
-      // list is scrollable, so older prompts remain reachable above.
-      list.scrollTop = list.scrollHeight;
+      if (isTurn) {
+        var matched = zbHoverMarkTurn(card, zbHoverTurnMid, true);
+        if (!matched) list.scrollTop = list.scrollHeight;
+        if (zbHoverFocusOpen) {
+          zbHoverFocusOpen = false;
+          var focusRow = matched || list.querySelector('.' + MARKER + '-hov-row');
+          if (focusRow && focusRow.focus) focusRow.focus();
+        }
+      } else {
+        // Newest sits at the bottom (reference spec) — land the scroll there.
+        list.scrollTop = list.scrollHeight;
+      }
+      finish();
     });
   }
   // Place the card beside the anchor rect: to its right, flipping left when
@@ -1396,27 +1586,46 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // open path and the scroll-follow reposition.
   function zbHoverPlace(card, rc) {
     var vw = window.innerWidth, vh = window.innerHeight;
-    var cw = card.offsetWidth || 420, ch = card.offsetHeight || 200;
+    var turn = card.classList.contains(MARKER + '-hov-turn');
+    var cw = card.offsetWidth || (turn ? 400 : 420), ch = card.offsetHeight || 200;
+    // Turn preview: right of the tick, flipping left when the right edge runs
+    // out; both sides exhausted (narrow window) still clamps on-screen.
     var left = rc.right + 8;
-    if (left + cw > vw - 8) left = Math.max(8, rc.left - cw - 8);
+    if (left + cw > vw - 8) left = rc.left - cw - 8;
+    left = Math.max(8, Math.min(left, vw - 8 - cw));
     var top = rc.top - 6;
-    if (top + ch > vh - 8) top = Math.max(8, vh - 8 - ch);
+    if (top + ch > vh - 8) top = vh - 8 - ch;
+    top = Math.max(8, Math.min(top, Math.max(8, vh - 8 - ch)));
     card.style.left = Math.round(left) + 'px';
     card.style.top = Math.round(top) + 'px';
   }
   function zbHoverOpen(row, id) {
     var rc = row.getBoundingClientRect();
     if (rc.width === 0 && rc.height === 0) return; // recycled/virtualized away
+    // zbHoverClose clears the shared slots; a keyboard-driven open must carry
+    // its focus intent across that reset so the matched row can take focus.
+    var focusOpen = zbHoverFocusOpen;
     zbHoverClose();
+    zbHoverFocusOpen = focusOpen;
     // Anchor the moved-check at the CURRENT rect (the schedule-time snapshot
     // may predate a tiny layout drift; only real movement should close).
     zbHoverRowEl = row;
     zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    var isTurn = !!zbHoverTurnOf(row);
     var card = document.createElement('div');
     card.id = MARKER + '-hover-card';
-    card.setAttribute('role', 'tooltip');
+    card.setAttribute('role', isTurn ? 'dialog' : 'tooltip');
+    // The redesigned skin is scoped to the conversation's turn ticks by this
+    // class; the sidebar rows keep the original flat card.
+    if (isTurn) {
+      card.classList.add(MARKER + '-hov-turn');
+      card.setAttribute('aria-label', '轮次标题');
+      zbHoverTurnMid = zbHoverTurnOf(row);
+    } else {
+      zbHoverTurnMid = '';
+    }
     // Reference design: a HEADLESS card — no title row, no meta line, just
-    // the right-aligned prompt list (the hovered row itself names the session).
+    // the prompt list (the hovered row/tick itself names the session).
     var list = document.createElement('div');
     list.className = MARKER + '-hov-list';
     card.appendChild(list);
@@ -1444,22 +1653,21 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       var bar = document.getElementById(MARKER + '-hover-ind');
       if (bar) bar.style.opacity = '0';
     });
-    // Click-to-jump (reference behavior): clicking a prompt row lands ON that
-    // prompt — not just on the session's tail — and the card STAYS OPEN (the
-    // user asked for it: keep reading / clicking other prompts after a jump;
-    // the card still closes via the normal paths — pointer leaves it, Esc,
-    // click elsewhere). ZCode's turn-navigator tick for a user message carries
-    // that message's id on data-turn-id, and the tick is itself a native
-    // button that scrolls the conversation to its turn; clicking the tick is
-    // the whole mechanism. For the OPEN conversation (tick anchor / selected
-    // row) that click is immediate; a DIFFERENT session opens first (sidebar
-    // row's native click → onSelectTask) and a short poll lands on the turn
-    // once its strip mounts. Delegated on the card so re-fills need no
-    // rebinding; hint rows carry no -hov-row and stay inert. Both ids are
-    // re-whitelisted before entering a selector.
-    card.addEventListener('click', function(e) {
-      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
-      if (!hit) return;
+    // Click/keyboard-to-jump (reference behavior): activating a prompt row
+    // lands ON that prompt — not just on the session's tail — and the card
+    // STAYS OPEN (the user asked for it: keep reading / clicking other
+    // prompts after a jump; the card still closes via the normal paths —
+    // pointer leaves it, Esc, click elsewhere). ZCode's turn-navigator tick
+    // for a user message carries that message's id on data-turn-id, and the
+    // tick is itself a native button that scrolls the conversation to its
+    // turn; clicking the tick is the whole mechanism. For the OPEN
+    // conversation (tick anchor / selected row) that click is immediate; a
+    // DIFFERENT session opens first (sidebar row's native click →
+    // onSelectTask) and a short poll lands on the turn once its strip mounts.
+    // Delegated on the card so re-fills need no rebinding; hint rows carry no
+    // -hov-row and stay inert. Both ids are re-whitelisted before entering a
+    // selector.
+    var jump = function(hit) {
       var mid = hit.getAttribute('data-mid') || '';
       if (!/^[A-Za-z0-9_-]{6,96}$/.test(id)) return;
       if (!/^msg_[A-Za-z0-9_-]{1,120}$/.test(mid)) mid = '';
@@ -1519,6 +1727,37 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
           clicked++;
         }, 500);
       }
+    };
+    card.addEventListener('click', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) jump(hit);
+    });
+    // Keyboard parity: the turn card's rows are real tab stops; Enter/Space
+    // drives the same jump and keeps the card open.
+    card.addEventListener('keydown', function(e) {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (!hit) return;
+      e.preventDefault();
+      jump(hit);
+    });
+    // Keyboard focus can't rely on the native title tooltip; when a focused
+    // row is truncated, float the full text above/below it.
+    card.addEventListener('focusin', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) zbHoverTip(card, hit, true);
+    });
+    card.addEventListener('focusout', function(e) {
+      var hit = e.target && e.target.closest ? e.target.closest('.' + MARKER + '-hov-row') : null;
+      if (hit) zbHoverTip(card, hit, false);
+    });
+    list.addEventListener('scroll', function() {
+      // Scrolling the list repositions (or retires) the focus bubble with the
+      // focused row; it must not simply vanish while the row keeps focus.
+      var focused = card.contains(document.activeElement)
+        ? document.activeElement.closest('.' + MARKER + '-hov-row')
+        : null;
+      zbHoverTip(card, focused, !!focused);
     });
     // Measure invisibly first (the CSS max-height caps it), then place.
     card.style.visibility = 'hidden';
@@ -1529,9 +1768,11 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverFill(card, id, row);
   }
   function zbHoverOnKey(e) {
+    if (e.key === 'Tab') zbHoverKeyNav = true;
     if (e.key === 'Escape') { clearTimeout(zbHoverTimer); zbHoverClose(); }
   }
   function zbHoverOnDown(e) {
+    zbHoverKeyNav = false;
     var card = zbHoverCardEl();
     if (card && card.contains(e.target)) return;
     clearTimeout(zbHoverTimer);
@@ -1565,6 +1806,68 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     zbHoverPend = '';
     zbHoverRowEl = null;
   }
+  // Window resize while a card is open: recompute the row window and re-place
+  // so the card (and its scroll area) stay inside the viewport.
+  function zbHoverOnResize() {
+    var card = zbHoverCardEl();
+    if (!card || !zbHoverRowEl || !zbHoverRowEl.isConnected) return;
+    var list = card.querySelector('.' + MARKER + '-hov-list');
+    if (list) list.style.maxHeight = zbHoverWindowHeight(card.classList.contains(MARKER + '-hov-turn')) + 'px';
+    zbHoverTip(card, null, false);
+    zbHoverPlace(card, zbHoverRowEl.getBoundingClientRect());
+  }
+  // Keyboard route into the turn card: Tab reaches a tick → the card opens
+  // after the same 300ms, and the matched row takes focus when the data lands.
+  // Gated on the Tab modality so a mouse click that merely focuses the tick
+  // never steals focus into the card.
+  function zbHoverOnFocusIn(e) {
+    if (!zbHoverKeyNav) return;
+    var card = zbHoverCardEl();
+    if (card && e.target && card.contains(e.target)) { clearTimeout(zbHoverCloseTimer); return; }
+    var row = zbHoverRow(e.target);
+    if (!row) return;
+    var turnMid = zbHoverTurnOf(row);
+    if (!turnMid) return; // turn ticks only
+    var id = zbHoverSessionId(row);
+    if (!id) return;
+    clearTimeout(zbHoverCloseTimer);
+    if (zbHoverCur === id && card) {
+      zbHoverRetarget(card, row, turnMid);
+      var matched = card.querySelector('.' + MARKER + '-hov-match');
+      if (matched && matched.focus) matched.focus();
+      return;
+    }
+    if (zbHoverPend === id) {
+      zbHoverRowEl = row;
+      var rc0 = row.getBoundingClientRect();
+      zbHoverRectTop = rc0.top; zbHoverRectLeft = rc0.left;
+      return;
+    }
+    clearTimeout(zbHoverTimer);
+    zbHoverPend = id;
+    zbHoverRowEl = row;
+    var rc = row.getBoundingClientRect();
+    zbHoverRectTop = rc.top; zbHoverRectLeft = rc.left;
+    zbHoverFocusOpen = true;
+    zbHoverTimer = setTimeout(function() { zbHoverPend = ''; zbHoverOpen(zbHoverRowEl, id); }, 300);
+  }
+  function zbHoverOnFocusOut(e) {
+    var card = zbHoverCardEl();
+    if (!card) {
+      // Pending keyboard open whose tick lost focus before the delay: cancel.
+      var pendingRow = zbHoverRow(e.target);
+      if (pendingRow && zbHoverPend && e.relatedTarget !== pendingRow) {
+        clearTimeout(zbHoverTimer);
+        zbHoverPend = '';
+        zbHoverRowEl = null;
+        zbHoverFocusOpen = false;
+      }
+      return;
+    }
+    var to = e.relatedTarget;
+    if (to && (card.contains(to) || zbHoverRow(to))) return;
+    zbHoverScheduleClose();
+  }
   function zbHoverUnbind() {
     var s = window.__zcodeBeautify;
     if (s && s.hoverListeners) {
@@ -1574,6 +1877,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       document.removeEventListener('pointerdown', s.hoverListeners[3], true);
       document.removeEventListener('scroll', s.hoverListeners[4], true);
       s.hoverListeners = null;
+    }
+    if (s) {
+      if (s.hoverFocusIn) document.removeEventListener('focusin', s.hoverFocusIn, true);
+      if (s.hoverFocusOut) document.removeEventListener('focusout', s.hoverFocusOut, true);
+      if (s.hoverResize) window.removeEventListener('resize', s.hoverResize);
+      s.hoverFocusIn = null;
+      s.hoverFocusOut = null;
+      s.hoverResize = null;
     }
   }
   function zbHoverClean() {
@@ -1656,7 +1967,51 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
       + 'background:var(--color-foreground,#e9e9f0);border-radius:1px;opacity:0;pointer-events:none;'
       + 'transition:top .14s ease-out,width .14s ease-out,opacity .12s ease-out}'
       + '.' + MARKER + '-hov-hint{padding:5px 2px 3px 18px;text-align:left;font-size:11.5px;'
-      + 'color:var(--color-foreground-subtle,#8a8a96)}';
+      + 'color:var(--color-foreground-subtle,#8a8a96)}'
+      // --- turn-tick preview: scoped to the ticks' card class ---------------
+      // The redesigned surface: a host-popover panel (light/dark/contrast all
+      // follow the theme tokens), fine border + soft shadow, 400px window,
+      // 34px rows, a narrow accent bar + faint tint on the tick's own turn.
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn{width:min(400px,calc(100vw - 16px));'
+      + 'background:var(--color-popover,var(--color-menu,#1e1e27));'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#e7e7ee));'
+      + 'border:1px solid var(--color-popover-border,var(--color-border,rgba(127,127,127,.28)));'
+      + 'border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.24);'
+      + 'font-size:13px;line-height:1.5;padding:6px 0;max-height:calc(100vh - 16px);'
+      + 'display:flex;flex-direction:column;overflow:hidden}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-list{padding:2px 6px 4px;'
+      + 'min-height:0;overscroll-behavior:contain}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row{height:34px;min-height:34px;'
+      + 'line-height:34px;padding:0 12px;display:block;border-radius:7px;'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#1c1814));'
+      + 'transition:background .12s ease-out,color .12s ease-out}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row::before{content:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row:hover{'
+      + 'background:color-mix(in srgb,var(--color-foreground,#888) 8%,transparent);'
+      + 'color:var(--color-foreground,#1c1814)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-row:focus-visible{'
+      + 'outline:2px solid color-mix(in srgb,var(--color-primary,#3b5bdb) 72%,transparent);outline-offset:-2px;'
+      + 'background:color-mix(in srgb,var(--color-primary,#3b5bdb) 9%,transparent)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-match{'
+      + 'background:color-mix(in srgb,var(--color-primary,#3b5bdb) 10%,transparent);'
+      + 'box-shadow:inset 3px 0 0 var(--color-primary,#3b5bdb)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-last{font-weight:600;'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#1c1814))}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-last::after{content:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-hint{padding:6px 12px;'
+      + 'font-size:12px;color:var(--color-foreground-subtle,#8a8a96)}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn #' + MARKER + '-hover-ind{display:none}'
+      + '#' + MARKER + '-hover-card.' + MARKER + '-hov-turn .' + MARKER + '-hov-list::-webkit-scrollbar-thumb{'
+      + 'background:color-mix(in srgb,var(--color-foreground,#888) 22%,transparent)}'
+      // keyboard-focus full-title bubble (hover relies on the row's title attr)
+      + '.' + MARKER + '-hov-tip{position:fixed;z-index:61;width:max-content;'
+      + 'max-width:min(360px,calc(100vw - 16px));max-height:min(240px,calc(100vh - 32px));overflow:hidden;'
+      + 'padding:6px 9px;border-radius:8px;'
+      + 'background:var(--color-popover,var(--color-menu,#1e1e27));'
+      + 'color:var(--color-popover-foreground,var(--color-foreground,#e7e7ee));'
+      + 'border:1px solid var(--color-popover-border,var(--color-border,rgba(127,127,127,.28)));'
+      + 'box-shadow:0 8px 24px rgba(0,0,0,.24);font-size:12px;line-height:1.5;'
+      + 'white-space:normal;word-break:break-word;pointer-events:none}';
     // NOTE: deliberately NO prefers-reduced-motion opt-out here. Measured on
     // the user's machine: the OS ships animations OFF (the media query
     // matches), and honoring it silently swallowed every motion this card
@@ -1671,8 +2026,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     document.addEventListener('keydown', zbHoverOnKey, true);
     document.addEventListener('pointerdown', zbHoverOnDown, true);
     document.addEventListener('scroll', zbHoverOnScroll, true);
+    document.addEventListener('focusin', zbHoverOnFocusIn, true);
+    document.addEventListener('focusout', zbHoverOnFocusOut, true);
+    window.addEventListener('resize', zbHoverOnResize);
     s.hoverTeardown = zbHoverClean;
     s.hoverListeners = [zbHoverOver, zbHoverOut, zbHoverOnKey, zbHoverOnDown, zbHoverOnScroll];
+    s.hoverFocusIn = zbHoverOnFocusIn;
+    s.hoverFocusOut = zbHoverOnFocusOut;
+    s.hoverResize = zbHoverOnResize;
   }
   // The duration span is a direct child of the loading row (verified in
   // ZCode's bundle: aria-hidden + font-mono next to the zcode-loading-label).
@@ -3307,6 +3668,9 @@ export function buildResetScript(
   document.getElementById(${JSON.stringify(marker)} + '-spinner-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-load-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-list-style')?.remove();
+  // Prism 主题 teardown: stop the glow rAF, timers/observers, caret overlay,
+  // ripples and every data-zb-prism-* attribute.
+  try { window.__zbPrismEngine?.destroy?.(); } catch (e) {}
   document.querySelectorAll('.' + ${JSON.stringify(marker)} + '-ld-grid').forEach(function(n){n.remove()});
   // 会话列表分页 teardown: toolbars, container attrs and the inline row hides.
   document.querySelectorAll('[data-zb-list-bar]').forEach(function(n){n.remove()});

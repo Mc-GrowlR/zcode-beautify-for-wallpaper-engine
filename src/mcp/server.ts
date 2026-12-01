@@ -16,6 +16,7 @@ import { spawnServeDetached } from "../core/experimental.js";
 import { hostPluginState } from "../core/pluginGate.js";
 import { BUBBLE_STUDIO_URI, bubbleLookPatchFromTool, bubbleStudioResultMeta, bubbleStudioState, deleteBubbleRecipe, saveBubbleRecipe } from "../core/bubbleStudio.js";
 import { bubbleStudioHtml } from "./bubbleStudioHtml.js";
+import { PRISM_PRESETS, type PrismConfig } from "../core/prism.js";
 import { VERSION } from "../version.js";
 
 // The plugin host launches MCP servers with the beautify data dir pointed at a
@@ -429,7 +430,7 @@ server.registerTool(
   {
     title: "Tune ZCode appearance",
     description:
-      "Adjust the live ZCode appearance without changing the wallpaper: blur radius, dim level, sidebar-only extra darkening (侧边栏压暗), Monet dynamic colors on/off, wallpaper visibility (translucent vs opaque surfaces), the user chat bubble look, and the sidebar session running-indicator icon (运行中图标). Only the provided values change; the rest keep their current setting. When `bubble` is set, ZCode 3.16+ additionally opens the interactive Bubble Studio gallery (气泡工坊) where the user can preview every recipe, fine-tune tint/radius/width/alignment/custom CSS and save their own.",
+      "Adjust the live ZCode appearance without changing the wallpaper: blur radius, dim level, sidebar-only extra darkening (侧边栏压暗), Monet dynamic colors on/off, wallpaper visibility (translucent vs opaque surfaces), the user chat bubble look, the sidebar session running-indicator icon (运行中图标), and the Prism fixed-palette theme (four palettes, accent tones, radius, fonts, glow/motion, scene presets). Only the provided values change; the rest keep their current setting. When `bubble` is set, ZCode 3.16+ additionally opens the interactive Bubble Studio gallery (气泡工坊) where the user can preview every recipe, fine-tune tint/radius/width/alignment/custom CSS and save their own.",
     inputSchema: {
       blur: z.number().min(0).max(100).optional().describe("Wallpaper blur radius in px"),
       dim: z.number().min(0).max(100).optional().describe("Wallpaper darkening 0-100"),
@@ -478,9 +479,31 @@ server.registerTool(
         image_path: z.string().optional().describe("Absolute path or file name of the image for the FAB (resolved serve-side; required when mode = image; ≤2MB when uploaded via the panel)"),
         size: z.number().min(20).max(64).optional().describe("Ball diameter in px (stock 34)"),
       }).optional().describe("Panel-opener button look; omitted fields keep their current value"),
+      prism: z.object({
+        enabled: z.boolean().optional().describe("Prism 主题 master switch. true = the fixed Prism palette owns every UI color (Monet pauses; wallpaper/dim/blur/chat masks keep working); false = restore the wallpaper/Monet/locked-color look"),
+        palette: z.enum(["obsidian", "warm", "crystal", "alabaster"]).optional().describe("Fixed palette: obsidian (dark #09090B/#0E0E11), warm (dark #10100F/#141413), crystal (light #E8EEF6/#F4F7FB), alabaster (light #EBE6DC/#F6F4EE). The host's light/dark mode picks the matching half; warm in light = alabaster, crystal in dark = obsidian"),
+        accent_tone: z.enum(["follow", "cobalt", "iris", "amber", "mono"]).optional().describe("Accent hue: follow = current ZCode model family (falls back to the host accent when no model info), cobalt / iris / amber / mono override it. Success/warning/error stay distinct semantic colors"),
+        corner_style: z.enum(["sharp", "balanced", "soft"]).optional().describe("Component radius scale (input, bubbles, cards, menus)"),
+        chat_font: z.enum(["default", "system-sans", "noto-sans", "inter", "harmony", "custom"]).optional().describe("Chat body + composer font; code blocks and icon fonts are protected"),
+        chat_font_custom: z.string().max(160).optional().describe("Comma-separated family list when chat_font = custom (letters/numbers/space/._- only)"),
+        code_font: z.enum(["default", "jetbrains", "cascadia", "sfmono", "custom"]).optional().describe("Code font: overrides --font-mono for code blocks, inline code and monospace controls"),
+        code_font_custom: z.string().max(160).optional().describe("Comma-separated family list when code_font = custom"),
+        code_ligatures: z.boolean().optional().describe("Enable code ligatures (liga/calt); the chosen font must support them"),
+        ambient_intensity: z.number().min(0).max(100).optional().describe("Home ambient glow strength; quantized to 0/35/70/100"),
+        dark_aura_style: z.enum(["prism", "neon"]).optional().describe("Dark-mode glow shape: prism = multi-hue, neon = single accent"),
+        dark_aura: z.enum(["subtle", "balanced", "vivid"]).optional().describe("Dark-mode glow strength"),
+        motion_level: z.enum(["off", "subtle", "standard", "ultra"]).optional().describe("Motion level; off stops the glow rAF loop, ripples and caret animation"),
+        home_glow: z.boolean().optional().describe("Home screen ambient glow"),
+        home_ripple: z.boolean().optional().describe("Home screen pointer ripple"),
+        conv_ripple: z.enum(["off", "subtle", "medium", "full"]).optional().describe("Conversation pointer ripple strength"),
+        smooth_caret: z.boolean().optional().describe("Overlay-animated composer caret (native caret hidden); disabled under system reduce-motion unless ignore_reduced_motion"),
+        sidebar_compact: z.boolean().optional().describe("Compact sidebar session rows"),
+        ignore_reduced_motion: z.boolean().optional().describe("Play Prism animations even when the OS asks for reduced motion (default false)"),
+        preset: z.enum(["ultra", "focus", "eco"]).optional().describe("Scene preset: ultra = Full Visuals, focus = Deep Focus, eco = Silent Eco. Only the fields the preset defines change; explicit fields above win"),
+      }).optional().describe("Prism 主题 (ZCode only); omitted fields keep their current value"),
     },
   },
-  async ({ blur, dim, sidebar_dim, monet, wallpaper_visible, fit, bubble, spinner, chat_width_cap_rem, chat_width_inset_rem, chat_hide_elapsed_decimal, chat_drag_resize, chat_session_hover, chat_session_hover_side, chat_session_hover_max, chat_composer_fade, chat_title_cites, chat_loading_icon, list_initial, list_step, list_collapse, list_show_total, list_collapse_all, fab }) => {
+  async ({ blur, dim, sidebar_dim, monet, wallpaper_visible, fit, bubble, spinner, chat_width_cap_rem, chat_width_inset_rem, chat_hide_elapsed_decimal, chat_drag_resize, chat_session_hover, chat_session_hover_side, chat_session_hover_max, chat_composer_fade, chat_title_cites, chat_loading_icon, list_initial, list_step, list_collapse, list_show_total, list_collapse_all, fab, prism }) => {
     try {
       if (!experimentalEnabled(loadConfig())) return disabledNotice();
       // Send only the fields the caller provided: the session layer merges
@@ -536,8 +559,40 @@ server.registerTool(
                 .filter(([, v]) => v !== undefined)
                 .map(([k, v]) => [k === "image_path" ? "image" : k, v]),
             ) as Partial<FabLookConfig>);
+      // Prism patch: snake_case tool fields → camelCase config keys. A preset
+      // contributes only its own fields; explicit fields win over it.
+      let prismPatch: Partial<PrismConfig> | undefined;
+      if (prism !== undefined) {
+        const out: Record<string, unknown> = prism.preset ? { ...PRISM_PRESETS[prism.preset] } : {};
+        const prismKeys: Array<[string, keyof PrismConfig]> = [
+          ["enabled", "enabled"],
+          ["palette", "palette"],
+          ["accent_tone", "accentTone"],
+          ["corner_style", "cornerStyle"],
+          ["chat_font", "chatFont"],
+          ["chat_font_custom", "chatFontCustom"],
+          ["code_font", "codeFont"],
+          ["code_font_custom", "codeFontCustom"],
+          ["code_ligatures", "codeLigatures"],
+          ["ambient_intensity", "ambientIntensity"],
+          ["dark_aura_style", "darkAuraStyle"],
+          ["dark_aura", "darkAura"],
+          ["motion_level", "motionLevel"],
+          ["home_glow", "homeGlow"],
+          ["home_ripple", "homeRipple"],
+          ["conv_ripple", "convRipple"],
+          ["smooth_caret", "smoothCaret"],
+          ["sidebar_compact", "sidebarCompact"],
+          ["ignore_reduced_motion", "ignoreReducedMotion"],
+        ];
+        for (const [from, to] of prismKeys) {
+          const v = (prism as Record<string, unknown>)[from as string];
+          if (v !== undefined) out[to as string] = v;
+        }
+        prismPatch = Object.keys(out).length ? (out as Partial<PrismConfig>) : undefined;
+      }
       const { applyColorsOnly } = await loadSession();
-      const windows = await applyColorsOnly({ blur, dim, sidebarDim: sidebar_dim, monet, wallpaperVisible: wallpaper_visible, fit, bubbleLook, taskSpinnerLook, chatLook, chatLoadLook, listPaging, fabLook });
+      const windows = await applyColorsOnly({ blur, dim, sidebarDim: sidebar_dim, monet, wallpaperVisible: wallpaper_visible, fit, bubbleLook, taskSpinnerLook, chatLook, chatLoadLook, prism: prismPatch, listPaging, fabLook });
       // Bubble changes surface the interactive Bubble Studio gallery (MCP
       // Apps hosts render it; plain hosts just show the text card below).
       return {

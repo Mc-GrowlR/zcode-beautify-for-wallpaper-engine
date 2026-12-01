@@ -1,14 +1,15 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   spawnServeDetached
-} from "./chunks/chunk-FKZ63GTP.js";
+} from "./chunks/chunk-GLFIGJKO.js";
 import {
   normalizeBubbleLook
-} from "./chunks/chunk-IUGINALU.js";
+} from "./chunks/chunk-VNKHGGEA.js";
 import {
   BUBBLE_SELECTOR_PREVIEW,
+  PRISM_PRESETS,
   bubbleRecipes
-} from "./chunks/chunk-ONWWSSA6.js";
+} from "./chunks/chunk-UT22KWFD.js";
 import {
   detectWallpaperType
 } from "./chunks/chunk-ZTWRHNUW.js";
@@ -18,7 +19,7 @@ import {
   ensureExperimentalGate,
   experimentalEnabled,
   loadConfig
-} from "./chunks/chunk-MD6HZCPF.js";
+} from "./chunks/chunk-KYR7BTUZ.js";
 import {
   target
 } from "./chunks/chunk-XDXOEJP4.js";
@@ -37092,7 +37093,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-4ZLXV5MF.js");
+var loadSession = () => import("./chunks/session-UJ7HO4R7.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37155,7 +37156,7 @@ function bootstrapServe() {
     }
     const apiPort = cfg.apiPort ?? target().apiPort;
     spawnServeDetached(apiPort, cliJs);
-    import("./chunks/overlay-QOD3LYBB.js").then((m) => m.autoHealOverlay()).catch(() => {
+    import("./chunks/overlay-I3HZS3EK.js").then((m) => m.autoHealOverlay()).catch(() => {
     });
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1e3) })}`);
@@ -37344,7 +37345,7 @@ function statSizeMb(file2) {
 }
 server.registerTool("apply_options", {
   title: "Tune ZCode appearance",
-  description: "Adjust the live ZCode appearance without changing the wallpaper: blur radius, dim level, sidebar-only extra darkening (\u4FA7\u8FB9\u680F\u538B\u6697), Monet dynamic colors on/off, wallpaper visibility (translucent vs opaque surfaces), the user chat bubble look, and the sidebar session running-indicator icon (\u8FD0\u884C\u4E2D\u56FE\u6807). Only the provided values change; the rest keep their current setting. When `bubble` is set, ZCode 3.16+ additionally opens the interactive Bubble Studio gallery (\u6C14\u6CE1\u5DE5\u574A) where the user can preview every recipe, fine-tune tint/radius/width/alignment/custom CSS and save their own.",
+  description: "Adjust the live ZCode appearance without changing the wallpaper: blur radius, dim level, sidebar-only extra darkening (\u4FA7\u8FB9\u680F\u538B\u6697), Monet dynamic colors on/off, wallpaper visibility (translucent vs opaque surfaces), the user chat bubble look, the sidebar session running-indicator icon (\u8FD0\u884C\u4E2D\u56FE\u6807), and the Prism fixed-palette theme (four palettes, accent tones, radius, fonts, glow/motion, scene presets). Only the provided values change; the rest keep their current setting. When `bubble` is set, ZCode 3.16+ additionally opens the interactive Bubble Studio gallery (\u6C14\u6CE1\u5DE5\u574A) where the user can preview every recipe, fine-tune tint/radius/width/alignment/custom CSS and save their own.",
   inputSchema: {
     blur: external_exports.number().min(0).max(100).optional().describe("Wallpaper blur radius in px"),
     dim: external_exports.number().min(0).max(100).optional().describe("Wallpaper darkening 0-100"),
@@ -37392,9 +37393,31 @@ server.registerTool("apply_options", {
       mode: external_exports.enum(["default", "image"]).optional().describe("\u8BBE\u7F6E\u6309\u94AE (panel-opener FAB): default = the stock \u{1F3A8} ball, image = a user picture/GIF"),
       image_path: external_exports.string().optional().describe("Absolute path or file name of the image for the FAB (resolved serve-side; required when mode = image; \u22642MB when uploaded via the panel)"),
       size: external_exports.number().min(20).max(64).optional().describe("Ball diameter in px (stock 34)")
-    }).optional().describe("Panel-opener button look; omitted fields keep their current value")
+    }).optional().describe("Panel-opener button look; omitted fields keep their current value"),
+    prism: external_exports.object({
+      enabled: external_exports.boolean().optional().describe("Prism \u4E3B\u9898 master switch. true = the fixed Prism palette owns every UI color (Monet pauses; wallpaper/dim/blur/chat masks keep working); false = restore the wallpaper/Monet/locked-color look"),
+      palette: external_exports.enum(["obsidian", "warm", "crystal", "alabaster"]).optional().describe("Fixed palette: obsidian (dark #09090B/#0E0E11), warm (dark #10100F/#141413), crystal (light #E8EEF6/#F4F7FB), alabaster (light #EBE6DC/#F6F4EE). The host's light/dark mode picks the matching half; warm in light = alabaster, crystal in dark = obsidian"),
+      accent_tone: external_exports.enum(["follow", "cobalt", "iris", "amber", "mono"]).optional().describe("Accent hue: follow = current ZCode model family (falls back to the host accent when no model info), cobalt / iris / amber / mono override it. Success/warning/error stay distinct semantic colors"),
+      corner_style: external_exports.enum(["sharp", "balanced", "soft"]).optional().describe("Component radius scale (input, bubbles, cards, menus)"),
+      chat_font: external_exports.enum(["default", "system-sans", "noto-sans", "inter", "harmony", "custom"]).optional().describe("Chat body + composer font; code blocks and icon fonts are protected"),
+      chat_font_custom: external_exports.string().max(160).optional().describe("Comma-separated family list when chat_font = custom (letters/numbers/space/._- only)"),
+      code_font: external_exports.enum(["default", "jetbrains", "cascadia", "sfmono", "custom"]).optional().describe("Code font: overrides --font-mono for code blocks, inline code and monospace controls"),
+      code_font_custom: external_exports.string().max(160).optional().describe("Comma-separated family list when code_font = custom"),
+      code_ligatures: external_exports.boolean().optional().describe("Enable code ligatures (liga/calt); the chosen font must support them"),
+      ambient_intensity: external_exports.number().min(0).max(100).optional().describe("Home ambient glow strength; quantized to 0/35/70/100"),
+      dark_aura_style: external_exports.enum(["prism", "neon"]).optional().describe("Dark-mode glow shape: prism = multi-hue, neon = single accent"),
+      dark_aura: external_exports.enum(["subtle", "balanced", "vivid"]).optional().describe("Dark-mode glow strength"),
+      motion_level: external_exports.enum(["off", "subtle", "standard", "ultra"]).optional().describe("Motion level; off stops the glow rAF loop, ripples and caret animation"),
+      home_glow: external_exports.boolean().optional().describe("Home screen ambient glow"),
+      home_ripple: external_exports.boolean().optional().describe("Home screen pointer ripple"),
+      conv_ripple: external_exports.enum(["off", "subtle", "medium", "full"]).optional().describe("Conversation pointer ripple strength"),
+      smooth_caret: external_exports.boolean().optional().describe("Overlay-animated composer caret (native caret hidden); disabled under system reduce-motion unless ignore_reduced_motion"),
+      sidebar_compact: external_exports.boolean().optional().describe("Compact sidebar session rows"),
+      ignore_reduced_motion: external_exports.boolean().optional().describe("Play Prism animations even when the OS asks for reduced motion (default false)"),
+      preset: external_exports.enum(["ultra", "focus", "eco"]).optional().describe("Scene preset: ultra = Full Visuals, focus = Deep Focus, eco = Silent Eco. Only the fields the preset defines change; explicit fields above win")
+    }).optional().describe("Prism \u4E3B\u9898 (ZCode only); omitted fields keep their current value")
   }
-}, async ({ blur, dim, sidebar_dim, monet, wallpaper_visible, fit, bubble, spinner, chat_width_cap_rem, chat_width_inset_rem, chat_hide_elapsed_decimal, chat_drag_resize, chat_session_hover, chat_session_hover_side, chat_session_hover_max, chat_composer_fade, chat_title_cites, chat_loading_icon, list_initial, list_step, list_collapse, list_show_total, list_collapse_all, fab }) => {
+}, async ({ blur, dim, sidebar_dim, monet, wallpaper_visible, fit, bubble, spinner, chat_width_cap_rem, chat_width_inset_rem, chat_hide_elapsed_decimal, chat_drag_resize, chat_session_hover, chat_session_hover_side, chat_session_hover_max, chat_composer_fade, chat_title_cites, chat_loading_icon, list_initial, list_step, list_collapse, list_show_total, list_collapse_all, fab, prism }) => {
   try {
     if (!experimentalEnabled(loadConfig()))
       return disabledNotice();
@@ -37420,8 +37443,39 @@ server.registerTool("apply_options", {
       ...list_collapse_all !== void 0 ? { collapseAll: list_collapse_all ? 1 : 0 } : {}
     };
     const fabLook = fab === void 0 ? void 0 : Object.fromEntries(Object.entries(fab).filter(([, v]) => v !== void 0).map(([k, v]) => [k === "image_path" ? "image" : k, v]));
+    let prismPatch;
+    if (prism !== void 0) {
+      const out = prism.preset ? { ...PRISM_PRESETS[prism.preset] } : {};
+      const prismKeys = [
+        ["enabled", "enabled"],
+        ["palette", "palette"],
+        ["accent_tone", "accentTone"],
+        ["corner_style", "cornerStyle"],
+        ["chat_font", "chatFont"],
+        ["chat_font_custom", "chatFontCustom"],
+        ["code_font", "codeFont"],
+        ["code_font_custom", "codeFontCustom"],
+        ["code_ligatures", "codeLigatures"],
+        ["ambient_intensity", "ambientIntensity"],
+        ["dark_aura_style", "darkAuraStyle"],
+        ["dark_aura", "darkAura"],
+        ["motion_level", "motionLevel"],
+        ["home_glow", "homeGlow"],
+        ["home_ripple", "homeRipple"],
+        ["conv_ripple", "convRipple"],
+        ["smooth_caret", "smoothCaret"],
+        ["sidebar_compact", "sidebarCompact"],
+        ["ignore_reduced_motion", "ignoreReducedMotion"]
+      ];
+      for (const [from, to] of prismKeys) {
+        const v = prism[from];
+        if (v !== void 0)
+          out[to] = v;
+      }
+      prismPatch = Object.keys(out).length ? out : void 0;
+    }
     const { applyColorsOnly } = await loadSession();
-    const windows = await applyColorsOnly({ blur, dim, sidebarDim: sidebar_dim, monet, wallpaperVisible: wallpaper_visible, fit, bubbleLook, taskSpinnerLook, chatLook, chatLoadLook, listPaging, fabLook });
+    const windows = await applyColorsOnly({ blur, dim, sidebarDim: sidebar_dim, monet, wallpaperVisible: wallpaper_visible, fit, bubbleLook, taskSpinnerLook, chatLook, chatLoadLook, prism: prismPatch, listPaging, fabLook });
     return {
       content: [{ type: "text", text: `Appearance updated in ${windows} window(s).` }],
       ...bubble !== void 0 ? { _meta: bubbleStudioResultMeta() } : {}
@@ -37520,7 +37574,7 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-TGJ4VSJP.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-KRGPIHAE.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
@@ -37550,7 +37604,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-TGJ4VSJP.js");
+    const { disableExperimental } = await import("./chunks/experimental-KRGPIHAE.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {

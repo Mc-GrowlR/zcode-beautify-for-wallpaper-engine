@@ -5,7 +5,7 @@ import {
   ensureExperimentalGate,
   loadConfig,
   saveConfig
-} from "./chunk-MD6HZCPF.js";
+} from "./chunk-KYR7BTUZ.js";
 import {
   fallbackCdpPorts,
   target
@@ -71,7 +71,7 @@ async function teardownLive() {
   } catch {
   }
   try {
-    const { resetZCode } = await import("./inject-5JOJQBM5.js");
+    const { resetZCode } = await import("./inject-PCHLI2RY.js");
     for (const candidate of [port, ...fallbackCdpPorts()]) {
       try {
         const windows = await resetZCode(candidate, { disable: true });

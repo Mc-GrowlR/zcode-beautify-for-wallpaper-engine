@@ -10,14 +10,16 @@ import {
   normalizeListPaging,
   normalizeTaskSpinnerLook,
   resetZCode
-} from "./chunk-3IBM7CRF.js";
-import "./chunk-IUGINALU.js";
-import "./chunk-MDCDASTE.js";
-import "./chunk-ONWWSSA6.js";
+} from "./chunk-SS6SK4LX.js";
+import "./chunk-VNKHGGEA.js";
+import "./chunk-7U56CAWM.js";
+import {
+  normalizePrism
+} from "./chunk-UT22KWFD.js";
 import {
   MissingDependencyError,
   getInstallGuide
-} from "./chunk-AUA27WZ5.js";
+} from "./chunk-JHGJCAG4.js";
 import {
   detectWallpaperType
 } from "./chunk-ZTWRHNUW.js";
@@ -25,7 +27,7 @@ import {
   dataDir,
   loadConfig,
   saveConfig
-} from "./chunk-MD6HZCPF.js";
+} from "./chunk-KYR7BTUZ.js";
 import {
   target
 } from "./chunk-XDXOEJP4.js";
@@ -97,12 +99,15 @@ function baseConfig(opts, stored) {
     // 会话列表分页 merges the same way (initial/step/collapse).
     listPaging: normalizeListPaging(opts.listPaging ? { ...stored.listPaging, ...opts.listPaging } : stored.listPaging),
     // 设置按钮 merges the same way (mode/image/size).
-    fabLook: normalizeFabLook(opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook)
+    fabLook: normalizeFabLook(opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook),
+    // Prism 主题: partial patches merge over the stored object (one slider or
+    // palette swatch must not reset the rest), then normalize once.
+    prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism
   };
 }
 async function applySceneWallpaper(scenePath, opts = {}) {
   const abs = path.resolve(scenePath);
-  const { importScene } = await import("./scenePipeline-IW6JKLXH.js");
+  const { importScene } = await import("./scenePipeline-3JMZB3GR.js");
   const scene = await importScene(abs, opts.onProgress ?? (() => void 0));
   const stored = loadConfig();
   const config = baseConfig(opts, stored);
@@ -140,7 +145,18 @@ async function isServeAlive(apiPort) {
 async function resetAppearance(port) {
   const stored = loadConfig();
   await resetZCode(port ?? stored.port ?? DEFAULT_CONFIG.port);
-  saveConfig({ ...stored, wallpaperPath: void 0, mediaType: void 0, sceneHash: void 0, sceneVideoUrl: void 0 });
+  if (stored.wallpaperPath && fs.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(path.join(dataDir(), "config.backup.json"), JSON.stringify(stored));
+  }
+  saveConfig({
+    ...stored,
+    wallpaperPath: void 0,
+    mediaType: void 0,
+    sceneHash: void 0,
+    sceneVideoUrl: void 0,
+    prism: stored.prism ? { ...normalizePrism(stored.prism), enabled: false } : void 0
+  });
   return 0;
 }
 async function buildPayloadFromConfig(config) {

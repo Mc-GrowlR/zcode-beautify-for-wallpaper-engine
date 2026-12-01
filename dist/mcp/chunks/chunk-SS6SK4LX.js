@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   normalizeBubbleLook
-} from "./chunk-IUGINALU.js";
+} from "./chunk-VNKHGGEA.js";
 import {
   CdpConnection,
   buildBootstrapScript,
@@ -10,10 +10,14 @@ import {
   isUpdaterTarget,
   listTargets,
   pickRendererTargets
-} from "./chunk-MDCDASTE.js";
+} from "./chunk-7U56CAWM.js";
+import {
+  buildPrismCss,
+  normalizePrism
+} from "./chunk-UT22KWFD.js";
 import {
   dataDir
-} from "./chunk-MD6HZCPF.js";
+} from "./chunk-KYR7BTUZ.js";
 import {
   target
 } from "./chunk-XDXOEJP4.js";
@@ -103253,6 +103257,9 @@ function buildPayload(config, assets, mediaToken = "") {
   const tok = mediaToken ? (u2) => `${u2}?t=${mediaToken}` : (u2) => u2;
   const app = target();
   const chatUi = app.supportsChatUi;
+  const prism = app.tokens === "wb" ? normalizePrism(void 0) : normalizePrism(config.prism);
+  const prismOn = prism.enabled;
+  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (config.sceneVideoUrl || assets || config.wallpaperPath && fs2.existsSync(config.wallpaperPath)));
   const resolved = config.fit === "smart" ? assets?.focus.fit ?? "cover" : config.fit === "contain" ? "contain" : "cover";
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
@@ -103319,7 +103326,7 @@ ${rootSelector} { background: transparent !important; }
   mask-position: 0 0, 0 var(--zb-queue-wrap-y), 100% var(--zb-queue-wrap-y);
   mask-repeat: no-repeat;
 }`);
-  if (assets) {
+  if (assets && !prismOn) {
     if (config.monet) {
       parts.push(buildVariableOverrides(assets.theme, {
         dim: config.dim,
@@ -103332,6 +103339,9 @@ ${rootSelector} { background: transparent !important; }
   const componentLook = app.tokens === "wb" ? normalizeComponentLook(config.componentLook) : normalizeComponentLook(void 0);
   if (app.tokens === "wb" && componentLook.enabled) {
     parts.push(workbuddyComponentCss(componentLook));
+  }
+  if (prismOn) {
+    parts.push(buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim }));
   }
   let wallpaperDataUri;
   if (!config.sceneVideoUrl && config.wallpaperVisible) {
@@ -103378,6 +103388,7 @@ ${rootSelector} { background: transparent !important; }
     chatLook,
     bubbleLook: chatUi ? normalizeBubbleLook(config.bubbleLook) : normalizeBubbleLook(void 0),
     componentLook,
+    prism,
     taskSpinnerLook: chatUi ? spinnerLook : normalizeTaskSpinnerLook(void 0),
     chatLoadLook: chatUi ? chatLoadLook : normalizeChatLoadLook(void 0),
     // 会话列表分页: ZCode-only (the virtual-project-tasks list does not exist

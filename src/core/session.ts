@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { applyToZCode, buildPayload, DEFAULT_CONFIG, loadWallpaper, resetZCode, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, type BeautifyConfig, type BubbleLookConfig, type ChatLoadLookConfig, type ChatLookConfig, type FabLookConfig, type ListPagingConfig, type TaskSpinnerLookConfig, type BuiltPayload } from "./inject.js";
 import { dataDir, loadConfig, saveConfig } from "./launch.js";
+import { normalizePrism, type PrismConfig } from "./prism.js";
 import { target } from "./target.js";
 import { detectWallpaperType } from "./wallpaperType.js";
 import { importScene, MissingDependencyError, type SceneImportResult } from "./scenePipeline.js";
@@ -32,6 +33,8 @@ export interface ApplyOptions {
   listPaging?: Partial<ListPagingConfig>;
   /** Panel-opener FAB look patch (设置按钮); merged over the stored config. */
   fabLook?: Partial<FabLookConfig>;
+  /** Prism 主题 patch; merged over the stored object (engine owns validation). */
+  prism?: Partial<PrismConfig>;
 }
 
 /** Applies (or refreshes) the theme using the stored config. */
@@ -128,6 +131,9 @@ export function baseConfig(opts: ApplyOptions, stored: Partial<BeautifyConfig>):
     fabLook: normalizeFabLook(
       opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook
     ),
+    // Prism 主题: partial patches merge over the stored object (one slider or
+    // palette swatch must not reset the rest), then normalize once.
+    prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism,
   };
 }
 
@@ -194,7 +200,22 @@ export { MissingDependencyError, getInstallGuide };
 export async function resetAppearance(port?: number): Promise<number> {
   const stored = loadConfig();
   await resetZCode(port ?? stored.port ?? DEFAULT_CONFIG.port);
-  saveConfig({ ...stored, wallpaperPath: undefined, mediaType: undefined, sceneHash: undefined, sceneVideoUrl: undefined });
+  // Match the serve-side reset contract: keep a backup for /api/restore (a
+  // Prism-only look is restorable even without a wallpaper), clear the
+  // wallpaper fields, and leave Prism. normalizePrism keeps the other options
+  // so re-enabling later starts from the user's last choices.
+  if ((stored.wallpaperPath && fs.existsSync(stored.wallpaperPath)) || stored.prism?.enabled === true) {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(path.join(dataDir(), "config.backup.json"), JSON.stringify(stored));
+  }
+  saveConfig({
+    ...stored,
+    wallpaperPath: undefined,
+    mediaType: undefined,
+    sceneHash: undefined,
+    sceneVideoUrl: undefined,
+    prism: stored.prism ? { ...normalizePrism(stored.prism), enabled: false } : undefined,
+  });
   return 0;
 }
 

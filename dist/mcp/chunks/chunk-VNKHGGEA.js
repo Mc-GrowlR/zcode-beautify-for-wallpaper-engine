@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   sanitizeCustomBubbleCss
-} from "./chunk-ONWWSSA6.js";
+} from "./chunk-UT22KWFD.js";
 
 // dist/core/bubbleLook.js
 var DEFAULT_BUBBLE_LOOK = {

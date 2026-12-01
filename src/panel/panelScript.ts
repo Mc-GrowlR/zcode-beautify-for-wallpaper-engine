@@ -11,6 +11,8 @@
 
 import { VERSION, REPO_URL, FORK_URL, AUTHOR, LICENSE } from "../version.js";
 import { bubbleRecipes, BUBBLE_SELECTOR_PREVIEW } from "../core/bubbleRecipes.js";
+import { PRISM_PRESETS, DEFAULT_PRISM } from "../core/prism.js";
+import { CLASSIC_PANEL_CSS } from "./classicPanelCss.js";
 import { startupProbeJs } from "../core/startupProbe.js";
 
 export const PANEL_ROOT_ID = "zcode-beautify-panel-root";
@@ -41,6 +43,10 @@ export function buildPanelScript(
   var APP_NAME = ${JSON.stringify(appName)};
   var CHAT_UI = ${JSON.stringify(chatUi)};
   var HAS_UPDATER = ${JSON.stringify(hasUpdater)};
+  // Prism scene presets + defaults travel with the panel so the picker and the
+  // serve-side normalizer share one table.
+  var PRISM_PRESETS = ${JSON.stringify(PRISM_PRESETS)};
+  var PRISM_DEFAULTS = ${JSON.stringify(DEFAULT_PRISM)};
   var PROBE = ${JSON.stringify(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
   var IS_WB = PROBE === 'workbuddy-skeleton';
   // Experimental opt-out marker: stale panel registrations must not resurrect
@@ -90,6 +96,8 @@ export function buildPanelScript(
   if (stale) stale.remove();
   var staleStyle = document.getElementById('zcode-beautify-panel-style');
   if (staleStyle) staleStyle.remove();
+  var staleClassicStyle = document.getElementById('zcode-beautify-panel-style-classic');
+  if (staleClassicStyle) staleClassicStyle.remove();
   // A popup the previous panel version left open survives its panel root;
   // it belongs to a dead closure now — sweep it so it cannot shadow the
   // next openWePop.
@@ -120,63 +128,76 @@ export function buildPanelScript(
 
   var css = [
     '#zcode-beautify-panel-root, #zcode-beautify-panel-root * { box-sizing: border-box; font-family: system-ui, sans-serif; }',
-    '#zcode-beautify-panel-root { position: fixed; inset: auto; z-index: 2147483647; font-size: 12px; color: #e8e8ea; }',
+    '#zcode-beautify-panel-root { position: fixed; inset: auto; z-index: 2147483647; font-size: 12px; color: #eef2f6;',
+      ' --zb-muted: #a8b5c5; --zb-accent: #8de8d2; --zb-rule: rgba(160,184,206,.14); }',
     '#zb-fab { position: fixed; right: 18px; bottom: 18px; width: 34px; height: 34px; border-radius: 50%;',
       ' background: rgba(32,32,38,.78); border: 1px solid rgba(255,255,255,.12); cursor: pointer;',
       ' display: flex; align-items: center; justify-content: center; backdrop-filter: blur(10px);',
       ' box-shadow: 0 2px 12px rgba(0,0,0,.35); user-select: none; font-size: 15px; line-height: 1; }',
     '#zb-fab:hover { background: rgba(52,52,60,.85); }',
-    // Window shell: sidebar + content settings window (the reference layout),
-    // still one floating draggable panel over ZCode. Only the body column
-    // scrolls, so the sidebar stays put.
-    // bottom tracks the FAB diameter through --zb-fab-panel-bottom (applyFabLook):
-    // the stock 60px assumes the 34px ball (18px margin + 8px gap + 34px);
-    // a resized ball would otherwise slide under/over the panel edge.
+    // The fixed-size window tracks the FAB diameter and scrolls its content independently.
     '#zb-panel { position: fixed; right: 18px; bottom: var(--zb-fab-panel-bottom, 60px); width: min(680px, calc(100vw - 36px));',
-      // FIXED height (not max-height): every settings page renders in the
-      // same-size window — switching tabs must not resize the panel.
-      ' height: min(620px, calc(100vh - 68px)); display: flex; flex-direction: column; padding: 0;',
-      ' background: rgba(22,22,28,.92); border: 1px solid rgba(255,255,255,.12); border-radius: 14px;',
-      ' backdrop-filter: blur(22px); box-shadow: 0 12px 44px rgba(0,0,0,.5); user-select: none; overflow: hidden; }',
+      ' height: min(620px, calc(100vh - var(--zb-fab-panel-bottom, 60px) - 8px)); display: flex; flex-direction: column; padding: 0;',
+      ' background: #111821; border: 1px solid #344454; border-radius: 16px; color-scheme: dark;',
+      ' box-shadow: 0 20px 64px rgba(0,0,0,.55), 0 4px 14px rgba(0,0,0,.28); user-select: none; overflow: hidden; }',
     '#zb-panel[hidden] { display: none; }',
-    '#zb-head { flex: none; height: 40px; padding: 0 8px 0 16px; font-weight: 600; font-size: 13px; cursor: move;',
-      ' border-bottom: 1px solid rgba(255,255,255,.09); display: flex; justify-content: space-between; align-items: center; }',
-    '#zb-head .zb-head-sub { font-weight: 400; font-size: 11px; opacity: .5; margin-left: 8px; }',
-    '#zb-close { width: 28px; height: 28px; border-radius: 7px; background: none; border: none; color: inherit;',
-      ' opacity: .55; font-size: 14px; line-height: 1; cursor: pointer; }',
-    '#zb-close:hover { opacity: 1; background: rgba(255,255,255,.1); }',
+    '#zb-head { flex: none; height: 51px; padding: 0 12px 0 15px; cursor: move;',
+      ' background: #151e29; border-bottom: 1px solid var(--zb-rule); display: flex; justify-content: space-between; align-items: center; }',
+    '#zb-brand { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 700; }',
+    '.zb-brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 8px;',
+      ' background: linear-gradient(145deg, #b1f4e0, #66d7bc); color: #143730; font-size: 19px; line-height: 1; }',
+    '#zb-head .zb-head-sub { font-weight: 500; font-size: 11px; color: var(--zb-muted); padding-left: 9px;',
+      ' border-left: 1px solid var(--zb-rule); }',
+    '#zb-close { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: #1d2936;',
+      ' border: 1px solid var(--zb-rule); color: var(--zb-muted); font-size: 19px; line-height: 1; cursor: pointer; padding: 0; }',
+    '#zb-close:hover { color: #fff; background: #2a3a4a; }',
     '#zb-mid { flex: 1; min-height: 0; display: flex; }',
-    // Sidebar: brand, search, nav. The selected item carries an accent bar on
-    // its left edge (the reference's selection bar, in our blue).
-    '#zb-side { flex: none; width: 158px; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px;',
-      ' background: rgba(0,0,0,.2); border-right: 1px solid rgba(255,255,255,.07); }',
-    '#zb-brand { display: flex; align-items: center; gap: 7px; padding: 0 4px; font-size: 15px; font-weight: 700;',
-      ' color: #9db8ff; }',
-    '#zb-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px;',
-      ' background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); }',
+    '#zb-side { flex: none; width: 146px; display: flex; flex-direction: column; gap: 13px; padding: 15px 11px 12px;',
+      ' background: #131c27; border-right: 1px solid var(--zb-rule); overflow-y: auto; scrollbar-width: thin; }',
+    // The classic skin restores the sidebar wordmark; the new layout keeps the
+    // brand in the header, so the union markup ships both and each skin shows
+    // exactly one of them.
+    '#zb-side-brand { display: none; }',
+    '#zb-search { display: flex; align-items: center; gap: 8px; min-height: 33px; padding: 5px 9px; border-radius: 8px;',
+      ' background: #0f1720; border: 1px solid var(--zb-rule); }',
+    '#zb-search:focus-within { border-color: var(--zb-accent); }',
     '#zb-search input { flex: 1; min-width: 0; background: none; border: none; outline: none; color: inherit;',
       ' font-size: 12px; padding: 0; }',
-    '#zb-search input::placeholder { color: rgba(255,255,255,.35); }',
-    '#zb-search .zb-search-ico { opacity: .45; font-size: 11px; flex: none; }',
-    '#zb-tabs { display: flex; flex-direction: column; gap: 2px; flex: 1; }',
-    // 关于 sits at the BOTTOM of the sidebar, like the reference layout.
+    '#zb-search input::placeholder { color: var(--zb-muted); }',
+    '.zb-search-ico { position: relative; width: 10px; height: 10px; margin-right: 2px; border-radius: 50%;',
+      ' border: 1.5px solid var(--zb-muted); flex: none; }',
+    '.zb-search-ico::after { content: ""; position: absolute; width: 5px; height: 1.5px; background: var(--zb-muted);',
+      ' left: 6px; top: 7px; transform: rotate(45deg); }',
+    '#zb-tabs { display: flex; flex-direction: column; gap: 4px; flex: 1; }',
     '#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }',
-    '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 8px 10px;',
-      ' border-radius: 8px; cursor: pointer; background: none; border: none; color: inherit; font-size: 12.5px;',
-      ' opacity: .75; transition: background .12s ease, opacity .12s ease; }',
-    '.zb-tab:hover { background: rgba(255,255,255,.07); opacity: 1; }',
-    '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 14px; }',
-    '.zb-tab[data-active="1"] { background: rgba(122,162,247,.16); opacity: 1; color: #dbe6ff; font-weight: 600; }',
-    '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -10px; top: 7px; bottom: 7px; width: 3px;',
-      ' border-radius: 2px; background: #7aa2f7; }',
+    '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 7px 9px; min-height: 36px;',
+      ' border-radius: 8px; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--zb-muted);',
+      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .12s ease, color .12s ease; }',
+    '.zb-tab:hover { background: #202d3a; color: #eef2f6; }',
+    '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 16px; line-height: 1; }',
+    // Each nav item carries both icon sets: the geometric glyphs suit the new
+    // skin, the original emoji suit classic. The inactive set is display:none.
+    '.zb-ico-old { display: none; }',
+    '.zb-ico-new { display: inline; }',
+    '.zb-tab[data-active="1"] { background: #1b3739; border-color: #305755; color: #bcf3e5; font-weight: 650; }',
+    '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px;',
+      ' border-radius: 2px; background: var(--zb-accent); }',
+    '#zb-nav-empty { margin: 0; padding: 7px 3px; color: var(--zb-muted); font-size: 11px; }',
     '#zb-tab-main.zb-pane-in, #zb-tab-look.zb-pane-in, #zb-tab-chat.zb-pane-in, #zb-tab-components.zb-pane-in, #zb-tab-sched.zb-pane-in, #zb-tab-settings.zb-pane-in, #zb-tab-about.zb-pane-in { animation: zb-pane-in 150ms ease; }',
     '@keyframes zb-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }',
-    '#zb-body { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 16px;',
+    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 16px;',
       ' display: flex; flex-direction: column; }',
-    '#zb-body::-webkit-scrollbar { width: 5px; }',
-    '#zb-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }',
-    // A block = section label sitting ABOVE its card (the reference layout).
-    '.zb-block { margin-bottom: 14px; }',
+    '#zb-body::-webkit-scrollbar { width: 6px; }',
+    '#zb-body::-webkit-scrollbar-thumb { background: #3b4e5f; border-radius: 5px; border: 1px solid #111821; }',
+    '.zb-page-head { position: relative; flex: none; overflow: hidden; margin: 0 0 16px; padding: 12px 15px 13px;',
+      ' border-radius: 11px; border: 1px solid #2c454b; background: linear-gradient(107deg, #1b2c37, #1b3439); }',
+    '.zb-page-head::after { content: ""; position: absolute; right: -25px; top: -54px; width: 168px; height: 168px;',
+      ' border: 1px solid #3c615d; border-radius: 50%; box-shadow: 0 0 0 15px rgba(141,232,210,.045), 0 0 0 32px rgba(141,232,210,.027);',
+      ' pointer-events: none; }',
+    '#zb-page-title, #zb-page-desc { position: relative; z-index: 1; margin: 0; }',
+    '#zb-page-title { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
+    '#zb-page-desc { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
+    '.zb-block { margin-bottom: 16px; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { margin-bottom: 0; }',
     // Fixed-height window + short page = leftover blank under the last card.
     // Stretch the visible pane's LAST block (and its last card) to fill the
@@ -190,10 +211,12 @@ export function buildPanelScript(
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-wrap { flex: 1; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-collapse-inner { display: flex; flex-direction: column; flex: 1; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child .zb-card:last-child { flex: 1; }',
-    '.zb-block-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;',
-      ' opacity: .55; margin: 0 2px 7px; }',
+    '.zb-block-title { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 650;',
+      ' color: #cad7e4; margin: 0 2px 8px; min-height: 20px; }',
     '.zb-block-title .zb-fold { margin-left: auto; }',
-    '.zb-sub-title { font-size: 11px; opacity: .45; margin: 0 2px 6px; }',
+    '.zb-sub-title { font-size: 11.5px; font-weight: 600; color: var(--zb-muted); margin: 0 2px 6px; }',
+    '.zb-card-heading { margin: 0; padding: 8px 0 6px; border-bottom: 1px solid var(--zb-rule); color: var(--zb-accent); }',
+    '#zb-card-display .zb-card + .zb-card { margin-top: 10px; }',
     // About page: centered hero + plain info rows.
     '.zb-ab-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 0 16px; }',
     '.zb-ab-hero .zb-ab-logo { font-size: 38px; line-height: 1; filter: saturate(1.2); }',
@@ -339,8 +362,8 @@ export function buildPanelScript(
     // version section.
     '.zb-chlog-md .zb-chlog-tail { margin: 28px 0 2px; padding-top: 12px; font-size: 11.5px; opacity: .5;',
       ' text-align: center; border-top: 1px solid rgba(255,255,255,.1); }',
-    '.zb-card { background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.08);',
-      ' border-radius: 12px; padding: 2px 14px; }',
+    '.zb-card { background: #192430; border: 1px solid var(--zb-rule);',
+      ' border-radius: 10px; padding: 2px 13px; }',
     '.zb-card .zb-set:last-child, .zb-card .zb-actions:last-child, .zb-card .zb-import-row:last-child { padding-bottom: 10px; }',
     // Collapsible blocks (壁纸库/显示调节): clicking the section label folds
     // the card body. The grid-rows 1fr→0fr trick animates to any height.
@@ -350,22 +373,22 @@ export function buildPanelScript(
     '.zb-collapsed .zb-collapse-wrap { grid-template-rows: 0fr; }',
     // Collapsed = the card chrome folds away too, leaving just the label row.
     '.zb-collapsed .zb-card { border-color: transparent; background: none; padding-top: 0; padding-bottom: 0; }',
-    '.zb-fold { width: 20px; height: 17px; border-radius: 5px; background: rgba(255,255,255,.09);',
-      ' border: 1px solid rgba(255,255,255,.18); display: flex; align-items: center; justify-content: center;',
-      ' font-size: 10px; line-height: 1; color: inherit; flex: none;',
-      ' transition: transform .15s ease, background .15s ease, border-color .15s ease; }',
-    '.zb-collapsible .zb-block-title:hover .zb-fold { background: rgba(122,162,247,.35); border-color: rgba(122,162,247,.6); }',
-    // Collapsed = arrow rotated right AND the chip lights up blue — the
-    // direction alone was too subtle to tell collapsed blocks apart.
-    '.zb-collapsed .zb-fold { transform: rotate(-90deg); background: rgba(122,162,247,.5);',
-      ' border-color: rgba(122,162,247,.9); color: #d6e2ff; }',
+    '.zb-fold { width: 24px; height: 22px; border-radius: 6px; background: #1e2c39; cursor: pointer; padding: 0;',
+      ' border: 1px solid var(--zb-rule); display: grid; place-items: center; color: #cad7e4; flex: none; }',
+    '.zb-fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;',
+      ' transform: translateY(-1px) rotate(45deg); transition: transform .15s ease; }',
+    // Classic draws the old ▾ text inside the same button; the new skin hides
+    // it and uses the drawn chevron above.
+    '.zb-fold-txt { display: none; }',
+    '.zb-collapsible .zb-block-title:hover .zb-fold, .zb-collapsed .zb-fold { background: #24413f; color: var(--zb-accent); }',
+    '.zb-collapsed .zb-fold::before { transform: translateX(-1px) rotate(-45deg); }',
     // Settings row: label (name + optional sub) on the left, control on the
     // right — the row pattern the whole reference panel is built from.
-    '.zb-set { display: flex; align-items: center; gap: 12px; padding: 9px 0; }',
-    '.zb-set + .zb-set, .zb-set + .zb-sched-mode, .zb-sched-mode + .zb-set { border-top: 1px solid rgba(255,255,255,.06); }',
+    '.zb-set { display: flex; align-items: center; gap: 10px; padding: 8px 0; }',
+    '.zb-set + .zb-set, .zb-set + .zb-sched-mode, .zb-sched-mode + .zb-set { border-top: 1px solid var(--zb-rule); }',
     '.zb-set-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }',
-    '.zb-set-name { font-size: 12.5px; }',
-    '.zb-set-sub { font-size: 11px; opacity: .5; line-height: 1.45; }',
+    '.zb-set-name { font-size: 12.5px; font-weight: 600; }',
+    '.zb-set-sub { font-size: 11px; color: var(--zb-muted); line-height: 1.48; }',
     // Child option (从属选项): rows that belong to the toggle above them — the
     // rail + indent makes it read as "收起按钮 → 一次性收回" / "自定分页 →
     // 初始展开 / 每次加载" instead of peer settings. Right edge stays put, so
@@ -382,22 +405,23 @@ export function buildPanelScript(
     '.zb-set.zb-set-child::after { content: ""; position: absolute; left: 0; top: 50%;',
       ' width: 10px; border-bottom: 1px solid rgba(122,162,247,.32); }',
     '.zb-set.zb-set-child .zb-set-name { font-size: 11.5px; color: rgba(232,232,234,.86); }',
-    '.zb-set.zb-set-child .zb-set-sub { font-size: 10.5px; opacity: .42; }',
+    '.zb-set.zb-set-child .zb-set-sub { font-size: 10.5px; }',
     '.zb-ctrl { flex: none; display: flex; align-items: center; gap: 8px; }',
     // Toggle switch (reference-style pill), used via <label class="zb-sw">.
     '.zb-sw { display: inline-flex; align-items: center; cursor: pointer; flex: none; }',
-    '.zb-sw input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; margin: 0;',
-      ' border-radius: 999px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22);',
+    '.zb-sw input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 36px; height: 20px; margin: 0;',
+      ' border-radius: 999px; background: #304050; border: 1px solid #576779;',
       ' position: relative; cursor: pointer; outline: none; transition: background .15s ease, border-color .15s ease; }',
     '.zb-sw input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;',
-      ' border-radius: 50%; background: #cfd3dc; transition: transform .15s ease, background .15s ease; }',
-    '.zb-sw input[type=checkbox]:checked { background: rgba(122,162,247,.85); border-color: rgba(122,162,247,.9); }',
-    '.zb-sw input[type=checkbox]:checked::after { transform: translateX(14px); background: #fff; }',
+      ' border-radius: 50%; background: #b9c5d3; transition: transform .15s ease, background .15s ease; }',
+    '.zb-sw input[type=checkbox]:checked { background: var(--zb-accent); border-color: var(--zb-accent); }',
+    '.zb-sw input[type=checkbox]:checked::after { transform: translateX(16px); background: #163c37; }',
     // Slider row: label left, track fills the middle, value pinned right.
-    '#zb-panel input[type=range] { width: 100%; accent-color: #7aa2f7; height: 18px; margin: 0; cursor: pointer; }',
-    '.zb-slide input[type=range] { flex: 1; min-width: 60px; width: auto; }',
-    '.zb-set .zb-val { flex: none; min-width: 48px; text-align: right; font-size: 11.5px; opacity: .8;',
-      ' font-variant-numeric: tabular-nums; }',
+    '#zb-panel input[type=range] { width: 100%; accent-color: var(--zb-accent); height: 20px; margin: 0; cursor: pointer; }',
+    '.zb-slide > .zb-set-main { flex: 0 0 43%; }',
+    '.zb-slide input[type=range] { flex: 1 1 0; min-width: 50px; }',
+    '.zb-set .zb-val { flex: none; min-width: 44px; padding: 3px 4px; border-radius: 5px; text-align: center;',
+      ' background: #111b25; color: #c4f0e5; font-size: 11.5px; font-variant-numeric: tabular-nums; }',
     // Shared control chrome for selects / time / number inputs inside rows.
     '.zb-set select, .zb-sched-mode select, .zb-sched-plan select, .zb-sched-row select { padding: 4px 8px; border-radius: 8px;',
       ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px;',
@@ -412,12 +436,11 @@ export function buildPanelScript(
     // The enhancer hides the native control and paints a matching button plus
     // a fixed-position popup card (same surface language as .zb-wp-pop).
     'select.zb-dd-src { display: none !important; }',
-    '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 10px; border-radius: 8px;',
-      ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 12px;',
+    '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-radius: 7px;',
+      ' border: 1px solid #3e5061; background: #141e29; color: inherit; font-size: 12px;',
       ' line-height: 1.4; cursor: pointer; outline: none; flex: 0 1 auto;',
-      ' transition: border-color .12s ease, background .12s ease; }',
-    '.zb-dd:hover, .zb-dd:focus-visible { border-color: rgba(122,162,247,.55); background: rgba(0,0,0,.38); }',
-    '.zb-dd[aria-expanded="true"] { border-color: rgba(122,162,247,.8); background: rgba(0,0,0,.42); }',
+      ' min-width: min(var(--zb-dd-width, 96px), 100%); transition: border-color .12s ease, background .12s ease; }',
+    '.zb-dd:hover, .zb-dd:focus-visible, .zb-dd[aria-expanded="true"] { border-color: #72b5a8; background: #1b3136; }',
     '.zb-dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }',
     '.zb-dd-chev { flex: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5);',
       ' transition: transform .15s ease, color .12s ease; }',
@@ -440,12 +463,53 @@ export function buildPanelScript(
     '.zb-dd-item[data-disabled="1"]:hover { background: none; color: #d6d9e0; }',
     '.zb-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 0 8px; }',
     '.zb-cfg-row .zb-btn { flex: 1 1 0; min-width: 0; padding-left: 2px; padding-right: 2px; }',
-    '.zb-btn { display: inline-block; padding: 6px 10px; text-align: center; border-radius: 999px; cursor: pointer;',
-      ' background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.14); color: inherit; font-size: 12px;',
+    '.zb-btn { display: inline-block; padding: 5px 10px; text-align: center; border-radius: 7px; cursor: pointer;',
+      ' background: #243342; border: 1px solid #405263; color: inherit; font-size: 12px;',
       ' white-space: nowrap; flex: 0 1 auto; }',
-    '.zb-btn:hover { background: rgba(255,255,255,.16); }',
-    '#zb-status { flex: none; min-height: 24px; padding: 4px 16px 6px; opacity: .6; font-size: 11px;',
-      ' border-top: 1px solid rgba(255,255,255,.07); }',
+    '.zb-btn:hover { background: #2e4354; }',
+    // Prism 主题 controls: palette swatches, segmented pickers, preset pills.
+    '.zb-prism-badge { margin-left: auto; font-size: 10px; font-weight: 500; padding: 1px 8px; border-radius: 999px;',
+      ' background: rgba(122,162,247,.14); border: 1px solid rgba(122,162,247,.36); color: #cfe0ff; }',
+    '.zb-prism-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 2px 0 10px; }',
+    '.zb-prism-swatch { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 7px 8px 6px;',
+      ' border-radius: 10px; border: 1px solid rgba(255,255,255,.13); background: rgba(255,255,255,.04);',
+      ' color: inherit; text-align: left; cursor: pointer; font-size: 11.5px; }',
+    '.zb-prism-swatch:hover { background: rgba(255,255,255,.08); }',
+    '.zb-prism-swatch[data-on="1"] { border-color: rgba(122,162,247,.75); box-shadow: 0 0 0 1px rgba(122,162,247,.5), 0 6px 18px rgba(122,162,247,.16); }',
+    '.zb-prism-swatch[data-on="1"]::after { content: "✓"; position: absolute; right: 8px; top: 6px; font-size: 10px; color: #cfe0ff; }',
+    '.zb-prism-chipbar { display: flex; height: 24px; border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,.1); }',
+    '.zb-prism-chipbar > span { flex: 1; }',
+    '.zb-prism-swatch-name { font-weight: 600; }',
+    '.zb-prism-swatch-sub { font-size: 10px; opacity: .5; letter-spacing: .2px; }',
+    '.zb-seg { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }',
+    '.zb-seg button { padding: 4px 9px; border-radius: 999px; cursor: pointer; font-size: 11px;',
+      ' background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); color: inherit; }',
+    '.zb-seg button:hover { background: rgba(255,255,255,.14); }',
+    '.zb-seg button[data-on="1"] { background: rgba(122,162,247,.26); border-color: rgba(122,162,247,.66); color: #eaf1ff; font-weight: 600; }',
+    '.zb-prism-presets { display: flex; gap: 6px; padding: 2px 0 10px; }',
+    '.zb-prism-presets .zb-btn { flex: 1 1 0; min-width: 0; font-size: 11.5px; }',
+    '.zb-prism-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }',
+    '.zb-prism-custom { width: 100%; margin-top: 5px; padding: 5px 9px; border-radius: 8px;',
+      ' border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.3); color: inherit; font-size: 11.5px;',
+      ' outline: none; user-select: text; }',
+    '.zb-prism-custom:focus { border-color: rgba(122,162,247,.6); }',
+    '.zb-prism-custom::placeholder { color: rgba(255,255,255,.32); }',
+    '.zb-prism-custom[disabled] { opacity: .35; cursor: not-allowed; }',
+    // The custom-font rows stack: label + hint on top, full-width input below.
+    // As a flex sibling the old 100%-wide input squeezed the label to one
+    // character per line.
+    '.zb-set.zb-set-stack { align-items: stretch; }',
+    '.zb-set.zb-set-stack .zb-set-main { width: 100%; }',
+    '.zb-prism-field-hint { font-size: 10.5px; line-height: 1.5; opacity: .45; padding-top: 3px; }',
+    '#zb-prism-body[hidden] { display: none; }',
+    '.zb-prism-note { font-size: 10.5px; line-height: 1.5; opacity: .5; padding: 0 2px 8px; }',
+    '#zb-footer { flex: none; display: flex; align-items: center; gap: 10px; min-height: 29px; padding: 4px 13px;',
+      ' background: #151e29; border-top: 1px solid var(--zb-rule); color: var(--zb-muted); font-size: 10.5px; }',
+    '#zb-status { flex: none; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '#zb-status:not(:empty) { flex: 1; color: #d6f2eb; }',
+    '.zb-shortcut { margin-left: auto; white-space: nowrap; }',
+    '#zb-footer kbd { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 4px;',
+      ' border: 1px solid #3e5061; color: #dde8f1; font-size: 10px; }',
     // Import row: picker + paste field + action on ONE line (the old stacked
     // button/input/button block ate three rows for two functions).
     '.zb-import-row { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 0 8px; }',
@@ -593,6 +657,36 @@ export function buildPanelScript(
     '#zb-offline code { background: rgba(0,0,0,.35); padding: 1px 4px; border-radius: 4px;',
       ' font-size: 10px; user-select: text; }',
     '#zb-offline .zb-hint { opacity: .85; }',
+    '#zb-panel [hidden] { display: none !important; }',
+    '#zb-panel :is(button, input:not(#zb-nav-search), select, textarea):focus-visible { outline: 2px solid var(--zb-accent); outline-offset: 2px; }',
+    '@media (max-width: 560px) {',
+      ' #zb-panel { right: 10px; width: calc(100vw - 20px); }',
+      ' #zb-mid { flex-direction: column; }',
+      ' #zb-side { width: auto; gap: 6px; padding: 8px 10px 5px; border-right: 0; border-bottom: 1px solid var(--zb-rule); overflow: visible; }',
+      ' #zb-tabs { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }',
+      ' #zb-tabs .zb-tab[data-tab="about"] { margin-top: 0; }',
+      ' .zb-tab { gap: 4px; padding: 5px 7px; min-height: 30px; }',
+      ' .zb-tab .zb-ico { width: 13px; font-size: 14px; }',
+      ' #zb-body { padding: 12px 10px; }',
+      ' .zb-page-head { margin-bottom: 12px; }',
+    ' }',
+    '@media (max-width: 460px) {',
+      ' .zb-tab { padding-inline: 5px; }',
+      ' .zb-page-head::after { opacity: .5; }',
+      ' .zb-set:not(.zb-slide) { flex-wrap: wrap; row-gap: 5px; }',
+      ' .zb-set:not(.zb-slide) > .zb-set-main { flex-basis: 120px; }',
+      ' .zb-set > :is(.zb-ctrl, .zb-dd, .zb-sw) { margin-left: auto; max-width: 100%; }',
+      ' .zb-set .zb-ctrl, .zb-import-row { flex-wrap: wrap; }',
+      ' .zb-import-row .zb-grow { flex-basis: 100%; }',
+      ' .zb-slide { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }',
+      ' .zb-slide > .zb-set-main { grid-column: 1 / -1; }',
+      ' .zb-sched-mode, .zb-sched-row { flex-wrap: wrap; }',
+      ' .zb-cfg-row .zb-btn { flex: 1 1 90px; }',
+    ' }',
+    '@media (prefers-reduced-motion: reduce) {',
+      ' #zb-panel .zb-pane-in { animation: none !important; }',
+      ' #zb-panel :is(.zb-tab, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
+    ' }',
     // While offline the controls hold nothing we could read, so they must not
     // look interactive — a slider parked mid-track next to a "0px" label reads
     // as a real (wrong) setting.
@@ -600,18 +694,30 @@ export function buildPanelScript(
     '#zcode-beautify-panel-root[data-offline="1"] #zb-status { display: none; }',
     '#zcode-beautify-panel-root[data-offline="1"] #zb-fab { border-color: rgba(248,113,113,.7); }'
   ].join('');
+  // Classic skin: the pre-restyle panel captured rule-for-rule, plus a small
+  // bridge for chrome the new layout introduced (page heads, footer, Prism
+  // controls). It is a SECOND stylesheet toggled through its media attribute,
+  // so switching skins never rebuilds markup or re-binds handlers.
+  var cssClassic = ${JSON.stringify(CLASSIC_PANEL_CSS)};
 
   var style = document.createElement('style');
   style.id = 'zcode-beautify-panel-style';
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
 
+  var styleClassic = document.createElement('style');
+  styleClassic.id = 'zcode-beautify-panel-style-classic';
+  styleClassic.textContent = cssClassic;
+  // Off until zbApplyPanelStyle() reads the persisted preference below.
+  styleClassic.media = 'not all';
+  (document.head || document.documentElement).appendChild(styleClassic);
+
   var root = document.createElement('div');
   root.id = ROOT_ID;
   root.innerHTML =
     '<div id="zb-fab" title="ZCode Beautify">🎨</div>' +
-    '<div id="zb-panel" hidden>' +
-    '  <div id="zb-head"><span>ZCode Beautify<span class="zb-head-sub">设置</span></span><button id="zb-close" title="关闭面板 (Alt+B)">✕</button></div>' +
+    '<div id="zb-panel" role="region" aria-labelledby="zb-brand" hidden>' +
+    '  <div id="zb-head"><div id="zb-brand"><span class="zb-brand-mark" aria-hidden="true">✳&#xfe0e;</span><span>ZCode Beautify</span><span class="zb-head-sub">设置</span></div><button id="zb-close" type="button" aria-label="关闭设置" title="关闭面板 (Alt+B)">×</button></div>' +
     '  <div id="zb-offline" hidden>' +
     '    <div>⚠ 美化服务未运行,面板不可用</div>' +
     '    <div class="zb-hint">在插件目录执行 <code>node dist/cli.js serve --detach</code> 启动</div>' +
@@ -619,28 +725,30 @@ export function buildPanelScript(
     '  </div>' +
     '  <div id="zb-mid">' +
     '  <div id="zb-side">' +
-    '    <div id="zb-brand"><span>🎨</span><span>Beautify</span></div>' +
-    '    <div id="zb-search"><span class="zb-search-ico">🔍</span><input id="zb-nav-search" placeholder="搜索" spellcheck="false"></div>' +
-    '    <div id="zb-tabs">' +
-    '      <button class="zb-tab" data-tab="main"><span class="zb-ico">🖼</span><span>壁纸</span></button>' +
-    '      <button class="zb-tab" data-tab="look"><span class="zb-ico">🎨</span><span>外观</span></button>' +
-    '      <button class="zb-tab" data-tab="chat"><span class="zb-ico">💬</span><span>聊天</span></button>' +
-    '      <button class="zb-tab" data-tab="components"><span class="zb-ico">🧩</span><span>组件</span></button>' +
-    '      <button class="zb-tab" data-tab="sched"><span class="zb-ico">⏱</span><span>轮播</span></button>' +
-    '      <button class="zb-tab" data-tab="settings"><span class="zb-ico">⚙</span><span>通用</span></button>' +
-    '      <button class="zb-tab" data-tab="about"><span class="zb-ico">ℹ</span><span>关于</span></button>' +
-    '    </div>' +
+    '    <div id="zb-side-brand" aria-hidden="true"><span>🎨</span><span>Beautify</span></div>' +
+    '    <div id="zb-search"><span class="zb-search-ico" aria-hidden="true"></span><input id="zb-nav-search" type="search" aria-label="搜索设置分类" aria-controls="zb-tabs" placeholder="搜索分类" spellcheck="false"></div>' +
+    '    <nav id="zb-tabs" aria-label="设置分类">' +
+    '      <button class="zb-tab" type="button" data-tab="main" aria-controls="zb-tab-main"><span class="zb-ico zb-ico-old" aria-hidden="true">🖼</span><span class="zb-ico zb-ico-new" aria-hidden="true">▧</span><span class="zb-tab-label">壁纸</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="look" aria-controls="zb-tab-look"><span class="zb-ico zb-ico-old" aria-hidden="true">🎨</span><span class="zb-ico zb-ico-new" aria-hidden="true">◐</span><span class="zb-tab-label">外观</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="chat" aria-controls="zb-tab-chat"><span class="zb-ico zb-ico-old" aria-hidden="true">💬</span><span class="zb-ico zb-ico-new" aria-hidden="true">▤</span><span class="zb-tab-label">聊天</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="components" aria-controls="zb-tab-components"><span class="zb-ico zb-ico-old" aria-hidden="true">🧩</span><span class="zb-ico zb-ico-new" aria-hidden="true">⊞</span><span class="zb-tab-label">组件</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="sched" aria-controls="zb-tab-sched"><span class="zb-ico zb-ico-old" aria-hidden="true">⏱</span><span class="zb-ico zb-ico-new" aria-hidden="true">◷</span><span class="zb-tab-label">轮播</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="settings" aria-controls="zb-tab-settings"><span class="zb-ico zb-ico-old" aria-hidden="true">⚙</span><span class="zb-ico zb-ico-new" aria-hidden="true">⚙&#xfe0e;</span><span class="zb-tab-label">通用</span></button>' +
+    '      <button class="zb-tab" type="button" data-tab="about" aria-controls="zb-tab-about"><span class="zb-ico zb-ico-old" aria-hidden="true">ℹ</span><span class="zb-ico zb-ico-new" aria-hidden="true">ⓘ</span><span class="zb-tab-label">关于</span></button>' +
+    '    </nav>' +
+    '    <p id="zb-nav-empty" role="status" hidden>没有匹配的分类</p>' +
     '  </div>' +
     '  <div id="zb-body">' +
+    '    <div class="zb-page-head"><h2 id="zb-page-title">壁纸</h2><p id="zb-page-desc">管理图片、动态壁纸和最近使用记录。</p></div>' +
     '    <div id="zb-tab-main">' +
     '    <div class="zb-block zb-collapsible" id="zb-card-history">' +
-    '      <div class="zb-block-title zb-card-title"><span>最近使用</span><button class="zb-act" id="zb-stats" title="壁纸累计展示时长排行">📊</button><span class="zb-fold">▾</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>最近使用</span><button class="zb-act" id="zb-stats" title="壁纸累计展示时长排行">📊</button><button type="button" class="zb-fold" aria-label="最近使用"><span class="zb-fold-txt">▾</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-lib-list" id="zb-history" style="max-height:192px"></div>' +
     '      </div></div></div>' +
     '    </div>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-scenes">' +
-    '      <div class="zb-block-title zb-card-title"><span>壁纸库 · 动态</span><span class="zb-fold">▾</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>壁纸库 · 动态</span><button type="button" class="zb-fold" aria-label="动态壁纸库"><span class="zb-fold-txt">▾</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
     '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="打开文件选择器(可多选):选 .pkg(场景)或 .mp4(视频),选完自动排队导入">📁</button>' +
@@ -661,7 +769,7 @@ export function buildPanelScript(
     '      </div></div></div>' +
     '    </div>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-images">' +
-    '      <div class="zb-block-title zb-card-title"><span>壁纸库 · 图片</span><span class="zb-fold">▾</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>壁纸库 · 图片</span><button type="button" class="zb-fold" aria-label="图片壁纸库"><span class="zb-fold-txt">▾</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
     '        <label class="zb-btn zb-grow" for="zb-file" title="选择一张图片作为背景壁纸,UI 配色随之更新">🖼 更换图片…</label>' +
@@ -676,49 +784,134 @@ export function buildPanelScript(
     '    </div>' +
     '    <div id="zb-tab-look" hidden>' +
     '    <div class="zb-block zb-collapsible" id="zb-card-display">' +
-    '      <div class="zb-block-title zb-card-title"><span>显示调节</span><span class="zb-fold">▾</span></div>' +
+    '      <div class="zb-block-title zb-card-title"><span>显示调节</span><button type="button" class="zb-fold" aria-label="显示调节"><span class="zb-fold-txt">▾</span></button></div>' +
     '      <div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-card">' +
-    '      <div class="zb-sub-title">画面</div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">背景模糊</span><span class="zb-set-sub">背景壁纸的模糊程度(像素)</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">壁纸画面</h3>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">背景模糊</label><span class="zb-set-sub">柔化壁纸细节</span></div>' +
     '        <input type="range" id="zb-blur" min="0" max="30" step="1" value="0"><span class="zb-val"><span id="zb-blur-val">0</span>px</span></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">背景压暗</span><span class="zb-set-sub">背景压暗程度(百分比,越高越暗)</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-dim" class="zb-set-name">背景压暗</label><span class="zb-set-sub">数值越高，壁纸越暗</span></div>' +
     '        <input type="range" id="zb-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-dim-val">0</span>%</span></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">侧边栏压暗</span><span class="zb-set-sub">在背景压暗之上单独加深左侧会话栏;跟随宽度拖动与折叠</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-sidebar-dim" class="zb-set-name">侧边栏压暗</label><span class="zb-set-sub">额外加深左侧会话栏</span></div>' +
     '        <input type="range" id="zb-sidebar-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-sidebar-dim-val">0</span>%</span></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">填充方式</span><span class="zb-set-sub">背景铺满窗口的策略</span></div>' +
-    '        <select id="zb-fit" title="背景填充方式:填满裁剪铺满窗口 / 完整显示不裁剪(模糊垫底)/ 智能适配自动分析画面主体">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span id="zb-fit-label" class="zb-set-name">填充方式</span><span class="zb-set-sub">壁纸如何适配窗口大小</span></div>' +
+    '        <select id="zb-fit" aria-labelledby="zb-fit-label" title="背景填充方式:填满裁剪铺满窗口 / 完整显示不裁剪(模糊垫底)/ 智能适配自动分析画面主体">' +
     '          <option value="cover">填满裁剪</option>' +
     '          <option value="contain">完整显示</option>' +
     '          <option value="smart">智能适配</option>' +
     '        </select></div>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><span class="zb-set-name">视频音量</span><span class="zb-set-sub">0 = 静音,仅对保留了声音的导入生效</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-vol" class="zb-set-name">视频音量</label><span class="zb-set-sub">适用于保留音轨的视频，0 为静音</span></div>' +
     '        <input type="range" id="zb-vol" min="0" max="100" step="1" value="0"><span class="zb-val"><span id="zb-vol-val">0</span>%</span></div>' +
     '      </div>' +
-    '      <div class="zb-sub-title" style="margin-top:14px">界面</div>' +
     '      <div class="zb-card">' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">UI 莫奈取色</span><span class="zb-set-sub">根据壁纸自动生成 UI 配色;关闭则保留 ZCode 原生颜色</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">界面与动效</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-monet" class="zb-set-name">莫奈取色</label><span class="zb-set-sub">从壁纸提取界面配色</span></div>' +
     '        <div class="zb-ctrl"><label class="zb-sw"><input type="checkbox" id="zb-monet"></label>' +
     '        <button class="zb-btn" id="zb-pin" title="从壁纸主色锁定主题色(取色偏色时手工钉一个)">🎨 锁色</button></div></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">显示壁纸</span><span class="zb-set-sub">关闭后隐藏背景壁纸</span></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-vis" class="zb-set-name">显示壁纸</label></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-vis"></label></div>' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">图片缓动</span><span class="zb-set-sub">图片壁纸缓慢缩放平移(呼吸感);模糊开启时自动停用</span></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-kb" class="zb-set-name">图片缓动</label><span class="zb-set-sub">慢速平移和缩放，开启模糊时暂停</span></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-kb"></label></div>' +
     '      </div>' +
-    '      <div class="zb-sub-title" style="margin-top:14px">昼夜护眼</div>' +
     '      <div class="zb-card">' +
-    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">按时段自动调暗</span><span class="zb-set-sub">在白天 / 夜间两套显示参数间定时切换</span></div>' +
+    '      <h3 class="zb-sub-title zb-card-heading">昼夜护眼</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-dn-on" class="zb-set-name">按时段自动调暗</label><span class="zb-set-sub">按时切换白天和夜间的显示参数</span></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-dn-on"></label></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">白天时段</span></div>' +
-    '        <div class="zb-ctrl"><input type="time" id="zb-dn-start"><span style="opacity:.5">至</span><input type="time" id="zb-dn-end"></div></div>' +
+    '        <div class="zb-ctrl"><input type="time" id="zb-dn-start" aria-label="白天开始时间"><span style="opacity:.5">至</span><input type="time" id="zb-dn-end" aria-label="白天结束时间"></div></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">白天参数</span></div>' +
-    '        <div class="zb-ctrl"><span style="opacity:.6">压暗</span><input type="number" id="zb-dn-daydim" min="0" max="80">%' +
-    '        <span style="opacity:.6">模糊</span><input type="number" id="zb-dn-dayblur" min="0" max="30">px</div></div>' +
+    '        <div class="zb-ctrl"><span style="opacity:.6">压暗</span><input type="number" id="zb-dn-daydim" aria-label="白天压暗百分比" min="0" max="80">%' +
+    '        <span style="opacity:.6">模糊</span><input type="number" id="zb-dn-dayblur" aria-label="白天模糊像素" min="0" max="30">px</div></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">夜间参数</span></div>' +
-    '        <div class="zb-ctrl"><span style="opacity:.6">压暗</span><input type="number" id="zb-dn-nightdim" min="0" max="80">%' +
-    '        <span style="opacity:.6">模糊</span><input type="number" id="zb-dn-nightblur" min="0" max="30">px</div></div>' +
+    '        <div class="zb-ctrl"><span style="opacity:.6">压暗</span><input type="number" id="zb-dn-nightdim" aria-label="夜间压暗百分比" min="0" max="80">%' +
+    '        <span style="opacity:.6">模糊</span><input type="number" id="zb-dn-nightblur" aria-label="夜间模糊像素" min="0" max="30">px</div></div>' +
     '      </div>' +
     '      </div></div>' +
+    '    </div>' +
+    '    <div class="zb-block" id="zb-prism-block">' +
+    '      <div class="zb-block-title"><span>Prism 主题</span><span class="zb-prism-badge">固定色板</span></div>' +
+    '      <div class="zb-card">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">启用 Prism</span><span class="zb-set-sub">四套固定色板接管 UI 配色;壁纸继续显示但不再参与取色;关闭后恢复原壁纸 / 莫奈 / 锁色</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-on"></label></div>' +
+    '      <div id="zb-prism-body" hidden>' +
+    '      <div class="zb-sub-title" style="margin-top:10px">场景预设</div>' +
+    '      <div class="zb-prism-presets">' +
+    '        <button class="zb-btn" data-prism-preset="ultra" title="全效:动效极速、首页光晕与涟漪、平滑光标、环境光 100%">全效</button>' +
+    '        <button class="zb-btn" data-prism-preset="focus" title="专注:动效轻微、关闭首页光晕/涟漪、侧栏紧凑、环境光 35%">专注</button>' +
+    '        <button class="zb-btn" data-prism-preset="eco" title="节能:关闭动效/光晕/涟漪/平滑光标、环境光 0%">节能</button>' +
+    '      </div>' +
+    '      <div class="zb-prism-note">预设只更新它定义过的字段,其余外观设置保持不动。</div>' +
+    '      <div class="zb-sub-title">色板 · 跟随宿主明暗</div>' +
+    '      <div class="zb-prism-grid">' +
+    '        <button class="zb-prism-swatch" data-prism-palette="obsidian" title="Obsidian Dark:冷色深板岩,暗色 host 用 #09090B/#0E0E11;浅色 host 回退 Daylight Crystal">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#09090B"></span><span style="background:#0E0E11"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Obsidian Dark</span><span class="zb-prism-swatch-sub">#09090B / #0E0E11</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="warm" title="Warm Charcoal:暖炭灰,暗色 host 用 #10100F/#141413;浅色 host 强制 Warm Alabaster">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#10100F"></span><span style="background:#141413"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Warm Charcoal</span><span class="zb-prism-swatch-sub">#10100F / #141413</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="crystal" title="Daylight Crystal:冷调浅色 #E8EEF6/#F4F7FB;暗色 host 回退 Obsidian Dark">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#E8EEF6"></span><span style="background:#F4F7FB"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Daylight Crystal</span><span class="zb-prism-swatch-sub">#E8EEF6 / #F4F7FB</span></button>' +
+    '        <button class="zb-prism-swatch" data-prism-palette="alabaster" title="Warm Alabaster:暖纸色 #EBE6DC/#F6F4EE;暗色 host 回退 Warm Charcoal">' +
+    '          <span class="zb-prism-chipbar"><span style="background:#EBE6DC"></span><span style="background:#F6F4EE"></span></span>' +
+    '          <span class="zb-prism-swatch-name">Warm Alabaster</span><span class="zb-prism-swatch-sub">#EBE6DC / #F6F4EE</span></button>' +
+    '      </div>' +
+    '      <div class="zb-sub-title">强调色</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">强调色倾向</span><span class="zb-set-sub">跟随模型读取当前模型家族;读不到时回退宿主强调色。成功/警告/错误保持独立语义色</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-accent-seg">' +
+    '          <button data-prism-accent="follow">跟随模型</button><button data-prism-accent="cobalt">钴蓝</button>' +
+    '          <button data-prism-accent="iris">鸢尾紫</button><button data-prism-accent="amber">琥珀</button>' +
+    '          <button data-prism-accent="mono">石墨</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">圆角风格</span><span class="zb-set-sub">三档组件圆角;输入框、气泡、卡片、菜单同步</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-corner-seg">' +
+    '          <button data-prism-corner="sharp">锐利</button><button data-prism-corner="balanced">平衡</button><button data-prism-corner="soft">柔和</button></div></div>' +
+    '      <div class="zb-sub-title">字体</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">聊天字体</span><span class="zb-set-sub">只改会话正文与输入框,代码块和图标字体不受影响</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-chat-font" title="聊天正文字体">' +
+    '          <option value="default">默认</option><option value="system-sans">系统无衬线</option><option value="noto-sans">Noto Sans</option>' +
+    '          <option value="inter">Inter</option><option value="harmony">HarmonyOS Sans</option><option value="custom">自定义…</option></select></div></div>' +
+    '      <div class="zb-set zb-set-stack"><div class="zb-set-main"><span class="zb-set-name">自定义聊天字体</span><span class="zb-set-sub">仅当上方选择「自定义…」时生效;留空则沿用默认聊天字体</span>' +
+    '        <input type="text" class="zb-prism-custom" id="zb-prism-chat-font-custom" maxlength="160" spellcheck="false" placeholder="例如 Source Han Sans SC, PingFang SC">' +
+    '        <span class="zb-prism-field-hint">可填多个字体名,逗号分隔;最多 8 个,只允许字母、数字、空格、点、下划线和连字符</span></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">代码字体</span><span class="zb-set-sub">覆盖 --font-mono,作用于代码块、行内代码与等宽控件</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-code-font" title="代码字体">' +
+    '          <option value="default">默认</option><option value="jetbrains">JetBrains Mono</option><option value="cascadia">Cascadia Code</option>' +
+    '          <option value="sfmono">SF Mono</option><option value="custom">自定义…</option></select></div></div>' +
+    '      <div class="zb-set zb-set-stack"><div class="zb-set-main"><span class="zb-set-name">自定义代码字体</span><span class="zb-set-sub">仅当上方选择「自定义…」时生效;留空则沿用默认等宽字体</span>' +
+    '        <input type="text" class="zb-prism-custom" id="zb-prism-code-font-custom" maxlength="160" spellcheck="false" placeholder="例如 Fira Code, JetBrains Mono">' +
+    '        <span class="zb-prism-field-hint">规则同聊天字体;建议选择支持连字的等宽字体</span></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">代码连字</span><span class="zb-set-sub">启用 liga/calt(fi、=>、!= 等),需字体本身支持</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-lig"></label></div>' +
+    '      <div class="zb-sub-title">光效与动效</div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">环境光强度</span><span class="zb-set-sub">首页光晕半径与亮度</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-ambient-seg">' +
+    '          <button data-prism-ambient="0">0%</button><button data-prism-ambient="35">35%</button>' +
+    '          <button data-prism-ambient="70">70%</button><button data-prism-ambient="100">100%</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">暗色光晕风格</span><span class="zb-set-sub">棱镜=多色光带;霓虹=单色强调光</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-aura-style-seg">' +
+    '          <button data-prism-aura-style="prism">棱镜</button><button data-prism-aura-style="neon">霓虹</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">暗色光晕浓度</span><span class="zb-set-sub">仅在暗色 host 下可见</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-aura-seg">' +
+    '          <button data-prism-aura="subtle">微弱</button><button data-prism-aura="balanced">均衡</button><button data-prism-aura="vivid">浓郁</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">动效档位</span><span class="zb-set-sub">关闭时停止光晕循环与涟漪;窗口隐藏时循环自动暂停</span></div>' +
+    '        <div class="zb-seg" id="zb-prism-motion-seg">' +
+    '          <button data-prism-motion="off">关闭</button><button data-prism-motion="subtle">轻微</button>' +
+    '          <button data-prism-motion="standard">标准</button><button data-prism-motion="ultra">极速</button></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">会话涟漪</span><span class="zb-set-sub">对话区的指针涟漪强度;关闭动效时一并停用</span></div>' +
+    '        <div class="zb-ctrl"><select id="zb-prism-conv-ripple" title="会话涟漪">' +
+    '          <option value="off">关闭</option><option value="subtle">轻微</option><option value="medium">中等</option><option value="full">明显</option></select></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">首页光晕</span><span class="zb-set-sub">草稿首页的环境光斑</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-home-glow"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">首页涟漪</span><span class="zb-set-sub">在首页点击时扩散的指针涟漪</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-home-ripple"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">平滑光标</span><span class="zb-set-sub">用强调色覆盖层平滑跟随输入光标;系统减少动态效果时自动关闭</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-smooth-caret"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">侧栏紧凑</span><span class="zb-set-sub">压缩会话行高与间距,隐藏次要时间标签</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-sidebar-compact"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">忽略系统减少动态效果</span><span class="zb-set-sub">开启后即使系统要求减少动效也播放 Prism 动画;默认尊重系统设置</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-prism-ignore-rm"></label></div>' +
+    '      </div>' +
+    '      </div>' +
     '    </div>' +
     '    </div>' +
     '    <div id="zb-tab-chat" hidden>' +
@@ -914,6 +1107,16 @@ export function buildPanelScript(
     '    </div>' +
     '    </div>' +
     '    <div id="zb-tab-settings" hidden>' +
+    '    <div class="zb-block" id="zb-card-panel-look">' +
+    '      <div class="zb-block-title">面板外观</div>' +
+    '      <div class="zb-card">' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">面板风格</span><span class="zb-set-sub">经典 = 原版蓝紫磨砂玻璃;新版 = 墨绿卡片式。切换立即生效,仅影响本插件设置面板</span></div>' +
+    '        <div class="zb-ctrl"><div class="zb-seg" id="zb-panel-style-seg" role="group" aria-label="面板风格">' +
+    '          <button type="button" data-panel-style="classic" title="经典:改版前的蓝紫磨砂玻璃面板">经典</button>' +
+    '          <button type="button" data-panel-style="gpt" title="新版:墨绿卡片式面板">新版</button>' +
+    '        </div></div></div>' +
+    '      </div>' +
+    '    </div>' +
     '    <div class="zb-block" id="zb-card-config">' +
     '      <div class="zb-block-title">配置</div>' +
     '      <div class="zb-card">' +
@@ -1069,7 +1272,7 @@ export function buildPanelScript(
     '    </div>' +
     '  </div>' +
     '  </div>' +
-    '  <div id="zb-status"></div>' +
+    '  <div id="zb-footer"><div id="zb-status" role="status"></div><span class="zb-shortcut"><kbd>Alt+B</kbd>切换面板</span></div>' +
     '</div>' +
     '<div id="zb-bubble-win" hidden>' +
     '  <div id="zb-bubble-win-mask"></div>' +
@@ -1122,6 +1325,10 @@ export function buildPanelScript(
   if (!CHAT_UI) {
     var zbChatTab = root.querySelector('.zb-tab[data-tab="chat"]');
     if (zbChatTab) zbChatTab.remove();
+    // Prism is bound to ZCode's token set and chat DOM; hide the whole section
+    // on other clients instead of offering controls that cannot land.
+    var zbPrismBlock = root.querySelector('#zb-prism-block');
+    if (zbPrismBlock) zbPrismBlock.remove();
   }
   // 组件精修 is bound to WorkBuddy's own shell (.conversation-list /
   // .cr-input-container / .codebuddy-menubar); ZCode has none of those, so a
@@ -1157,6 +1364,62 @@ export function buildPanelScript(
         // request must still drain the counter or the UI sticks mid-action.
         if (cb) cb(undefined);
       });
+  }
+
+  // --- panel skin (经典 / 新版) -------------------------------------------
+  // The classic sheet is toggled through its media attribute: switching never
+  // rebuilds markup or re-binds handlers, so an open panel (and its scroll,
+  // focus and dropdown state) survives the flip. The choice is panel-local UI
+  // state — localStorage, like the tab/fold preferences — not server config,
+  // so no serve round-trip and no re-injection are needed.
+  var PANEL_STYLE_KEY = 'zcode-beautify:panel-style';
+  function zbPanelStyleName() {
+    try { return localStorage.getItem(PANEL_STYLE_KEY) === 'classic' ? 'classic' : 'gpt'; } catch (e) { return 'gpt'; }
+  }
+  function zbApplyPanelStyle(name, persist) {
+    var next = name === 'classic' ? 'classic' : 'gpt';
+    var classicEl = document.getElementById('zcode-beautify-panel-style-classic');
+    // The new skin stays enabled as the base layer in BOTH modes; classic is
+    // an override layer on top, so shared chrome (Prism pickers, segmented
+    // controls, dialogs) keeps its styles in either skin.
+    if (classicEl) classicEl.media = next === 'classic' ? 'all' : 'not all';
+    var panel = document.getElementById('zb-panel');
+    if (panel) panel.setAttribute('data-zb-panel-style', next);
+    var seg = document.getElementById('zb-panel-style-seg');
+    if (seg) {
+      var btns = seg.querySelectorAll('[data-panel-style]');
+      for (var i = 0; i < btns.length; i++) {
+        var on = btns[i].getAttribute('data-panel-style') === next;
+        btns[i].setAttribute('data-on', on ? '1' : '0');
+        btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+    if (persist) {
+      try { localStorage.setItem(PANEL_STYLE_KEY, next); } catch (e) {}
+    }
+  }
+  zbApplyPanelStyle(zbPanelStyleName(), false);
+  var zbPanelStyleSeg = $('zb-panel-style-seg');
+  if (zbPanelStyleSeg) {
+    zbPanelStyleSeg.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-panel-style]') : null;
+      if (!btn) return;
+      var next = btn.getAttribute('data-panel-style');
+      zbApplyPanelStyle(next, true);
+      status(next === 'classic' ? '已切换为经典面板风格' : '已切换为新版面板风格');
+    });
+  }
+  // Other windows share this localStorage area; a storage event keeps their
+  // open panels in step without a serve push. One listener per renderer —
+  // later generations route it to their own (live) function.
+  window.__zbApplyPanelStyle = zbApplyPanelStyle;
+  if (!window.__zbPanelStyleBound) {
+    window.__zbPanelStyleBound = true;
+    window.addEventListener('storage', function (e) {
+      if (e.key === PANEL_STYLE_KEY && typeof window.__zbApplyPanelStyle === 'function') {
+        window.__zbApplyPanelStyle(e.newValue || 'gpt', false);
+      }
+    });
   }
 
   // --- hover peek: resting the cursor on a wallpaper thumbnail (library rows,
@@ -1299,6 +1562,7 @@ export function buildPanelScript(
   function setOffline(on) {
     root.setAttribute('data-offline', on ? '1' : '0');
     $('zb-offline').hidden = !on;
+    $('zb-body').toggleAttribute('inert', on);
     $('zb-retry').textContent = '重试连接';
     $('zb-fab').title = on ? 'ZCode Beautify — 美化服务未运行' : 'ZCode Beautify';
     if (on) {
@@ -1362,20 +1626,24 @@ export function buildPanelScript(
         setListUI(c.listPaging || {});
         setFabUI(c.fabLook || {}, c.fabImageUrl || '');
         setComponentUI(c.componentLook || {});
+        // Prism: skip the echo while a local edit's push is still in flight,
+        // or the beat would snap controls back to the previous value.
+        if (Date.now() > prismLocalUntil) setPrismUI(c.prism || {});
         $('zb-fit') && applyFitLabel($('zb-fit'), c.fit || 'cover');
         var sc = document.getElementById('zb-startup-clean');
         if (sc) sc.checked = c.startupClean !== false;
         var uw = document.getElementById('zb-updater-wp');
         if (uw) uw.checked = c.showOnUpdater === true;
         var resetBtn = $('zb-reset');
-        if (c.wallpaperSet) {
+        var prismOn = !!(c.prism && c.prism.enabled);
+        if (c.wallpaperSet || prismOn) {
           resetBtn.textContent = '还原外观';
           resetBtn.setAttribute('data-mode', 'reset');
-          resetBtn.title = '移除壁纸与配色,还原 ZCode 默认外观(壁纸会被记住,可再次恢复)';
+          resetBtn.title = '移除壁纸与 Prism 配色,还原 ZCode 默认外观(原外观会被记住,可再次恢复)';
         } else if (c.hasBackup) {
-          resetBtn.textContent = '恢复壁纸';
+          resetBtn.textContent = '恢复外观';
           resetBtn.setAttribute('data-mode', 'restore');
-          resetBtn.title = '从备份恢复你之前的壁纸与配色';
+          resetBtn.title = '从备份恢复你之前的壁纸 / Prism 配色';
         } else {
           resetBtn.textContent = '还原外观';
           resetBtn.setAttribute('data-mode', 'reset');
@@ -1394,6 +1662,113 @@ export function buildPanelScript(
         }
       })
       .catch(function () { setOffline(true); });
+  }
+
+  // --- Prism 主题 -----------------------------------------------------------
+  // State is a full normalized-shaped object; every control mutates one field
+  // and pushes the whole thing (the serve-side normalizer validates/merges it
+  // exactly like a config import or MCP apply_options patch).
+  var prismState = PRISM_DEFAULTS;
+  var prismPushTimer = null;
+  var prismLocalUntil = 0;
+  function prismMerge(p) {
+    var out = {};
+    for (var k in PRISM_DEFAULTS) {
+      out[k] = (p && Object.prototype.hasOwnProperty.call(p, k) && p[k] !== undefined) ? p[k] : PRISM_DEFAULTS[k];
+    }
+    return out;
+  }
+  function prismSeg(attr, value) {
+    var els = document.querySelectorAll('#zb-prism-body [' + attr + ']');
+    for (var i = 0; i < els.length; i++) els[i].setAttribute('data-on', els[i].getAttribute(attr) === String(value) ? '1' : '0');
+  }
+  function setPrismUI(p) {
+    if (!$('zb-prism-on')) return;
+    prismState = prismMerge(p);
+    $('zb-prism-on').checked = prismState.enabled === true;
+    $('zb-prism-body').hidden = prismState.enabled !== true;
+    prismSeg('data-prism-palette', prismState.palette);
+    prismSeg('data-prism-accent', prismState.accentTone);
+    prismSeg('data-prism-corner', prismState.cornerStyle);
+    prismSeg('data-prism-ambient', prismState.ambientIntensity);
+    prismSeg('data-prism-aura-style', prismState.darkAuraStyle);
+    prismSeg('data-prism-aura', prismState.darkAura);
+    prismSeg('data-prism-motion', prismState.motionLevel);
+    $('zb-prism-chat-font').value = prismState.chatFont;
+    $('zb-prism-code-font').value = prismState.codeFont;
+    $('zb-prism-chat-font-custom').value = prismState.chatFontCustom || '';
+    $('zb-prism-code-font-custom').value = prismState.codeFontCustom || '';
+    $('zb-prism-chat-font-custom').disabled = prismState.chatFont !== 'custom';
+    $('zb-prism-code-font-custom').disabled = prismState.codeFont !== 'custom';
+    $('zb-prism-lig').checked = prismState.codeLigatures === true;
+    $('zb-prism-conv-ripple').value = prismState.convRipple;
+    $('zb-prism-home-glow').checked = prismState.homeGlow === true;
+    $('zb-prism-home-ripple').checked = prismState.homeRipple === true;
+    $('zb-prism-smooth-caret').checked = prismState.smoothCaret === true;
+    $('zb-prism-sidebar-compact').checked = prismState.sidebarCompact === true;
+    $('zb-prism-ignore-rm').checked = prismState.ignoreReducedMotion === true;
+  }
+  function pushPrism() {
+    prismLocalUntil = Date.now() + 1400;
+    clearTimeout(prismPushTimer);
+    prismPushTimer = setTimeout(function () {
+      post('/api/config', { prism: prismState }, function (d) {
+        if (d && d.error) { status(d.error); return; }
+        status(d && d.windows > 0 ? 'Prism 已应用' : 'Prism 已保存(客户端未连接)');
+      });
+    }, 220);
+  }
+  function applyPrismPreset(id) {
+    var preset = PRISM_PRESETS[id];
+    if (!preset) return;
+    for (var k in preset) prismState[k] = preset[k];
+    setPrismUI(prismState);
+    pushPrism();
+  }
+  if ($('zb-prism-on')) {
+  $('zb-prism-on').addEventListener('change', function () {
+    prismState.enabled = this.checked;
+    $('zb-prism-body').hidden = !this.checked;
+    pushPrism();
+  });
+  $('zb-prism-body').addEventListener('click', function (ev) {
+    var t = ev.target;
+    var b = t && t.closest ? t.closest('[data-prism-palette],[data-prism-accent],[data-prism-corner],[data-prism-ambient],[data-prism-aura-style],[data-prism-aura],[data-prism-motion],[data-prism-preset]') : null;
+    if (!b) return;
+    if (b.hasAttribute('data-prism-preset')) { applyPrismPreset(b.getAttribute('data-prism-preset')); return; }
+    if (b.hasAttribute('data-prism-palette')) prismState.palette = b.getAttribute('data-prism-palette');
+    else if (b.hasAttribute('data-prism-accent')) prismState.accentTone = b.getAttribute('data-prism-accent');
+    else if (b.hasAttribute('data-prism-corner')) prismState.cornerStyle = b.getAttribute('data-prism-corner');
+    else if (b.hasAttribute('data-prism-ambient')) prismState.ambientIntensity = Number(b.getAttribute('data-prism-ambient'));
+    else if (b.hasAttribute('data-prism-aura-style')) prismState.darkAuraStyle = b.getAttribute('data-prism-aura-style');
+    else if (b.hasAttribute('data-prism-aura')) prismState.darkAura = b.getAttribute('data-prism-aura');
+    else if (b.hasAttribute('data-prism-motion')) prismState.motionLevel = b.getAttribute('data-prism-motion');
+    setPrismUI(prismState);
+    pushPrism();
+  });
+  $('zb-prism-chat-font').addEventListener('change', function () {
+    prismState.chatFont = this.value;
+    $('zb-prism-chat-font-custom').disabled = this.value !== 'custom';
+    pushPrism();
+  });
+  $('zb-prism-code-font').addEventListener('change', function () {
+    prismState.codeFont = this.value;
+    $('zb-prism-code-font-custom').disabled = this.value !== 'custom';
+    pushPrism();
+  });
+  $('zb-prism-chat-font-custom').addEventListener('input', function () {
+    prismState.chatFontCustom = this.value; pushPrism();
+  });
+  $('zb-prism-code-font-custom').addEventListener('input', function () {
+    prismState.codeFontCustom = this.value; pushPrism();
+  });
+  $('zb-prism-lig').addEventListener('change', function () { prismState.codeLigatures = this.checked; pushPrism(); });
+  $('zb-prism-conv-ripple').addEventListener('change', function () { prismState.convRipple = this.value; pushPrism(); });
+  $('zb-prism-home-glow').addEventListener('change', function () { prismState.homeGlow = this.checked; pushPrism(); });
+  $('zb-prism-home-ripple').addEventListener('change', function () { prismState.homeRipple = this.checked; pushPrism(); });
+  $('zb-prism-smooth-caret').addEventListener('change', function () { prismState.smoothCaret = this.checked; pushPrism(); });
+  $('zb-prism-sidebar-compact').addEventListener('change', function () { prismState.sidebarCompact = this.checked; pushPrism(); });
+  $('zb-prism-ignore-rm').addEventListener('change', function () { prismState.ignoreReducedMotion = this.checked; pushPrism(); });
   }
 
   $('zb-blur').addEventListener('input', function () {
@@ -2991,8 +3366,14 @@ export function buildPanelScript(
     var card = document.getElementById(cardId);
     if (!card) return;
     var title = card.querySelector('.zb-card-title');
+    var button = title.querySelector('.zb-fold');
+    var content = card.querySelector('.zb-collapse-inner');
+    content.id = cardId + '-content';
+    button.setAttribute('aria-controls', content.id);
     var apply = function (collapsed) {
       card.classList.toggle('zb-collapsed', collapsed);
+      content.toggleAttribute('inert', collapsed);
+      button.setAttribute('aria-expanded', String(!collapsed));
       title.title = collapsed ? '展开' : '折叠';
     };
     var saved = null;
@@ -4040,15 +4421,32 @@ export function buildPanelScript(
     // per-library row limits after the rebuild settles.
     setTimeout(function () { if (typeof applyLibRows === 'function') applyLibRows(); }, 350);
   }
-  var ZB_TABS = ['main', 'look', 'chat', 'sched', 'settings', 'about'];
-  // WorkBuddy-only pane; added at its visual position (after 聊天).
-  if (IS_WB) ZB_TABS.splice(3, 0, 'components');
+  var navTabs = Array.from($('zb-tabs').querySelectorAll('.zb-tab'));
+  var ZB_TABS = navTabs.map(function (tab) { return tab.getAttribute('data-tab'); });
+  var pageDescriptions = {
+    main: '管理图片、动态壁纸和最近使用记录。',
+    look: '调整壁纸的清晰度、亮度和界面配色。',
+    chat: '微调对话布局、消息气泡和状态图标。',
+    components: '微调侧栏、输入区和工具卡片。',
+    sched: '用播放方案安排壁纸切换。',
+    settings: '备份配置并调整插件的行为。',
+    about: '查看版本、项目来源和服务状态。'
+  };
+  var activeTab = 'main';
   function switchTab(name) {
     if (ZB_TABS.indexOf(name) < 0) name = 'main';
-    var tabs = document.querySelectorAll('.zb-tab');
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].setAttribute('data-active', tabs[i].getAttribute('data-tab') === name ? '1' : '0');
+    for (var i = 0; i < navTabs.length; i++) {
+      var tab = navTabs[i];
+      var selected = ZB_TABS[i] === name;
+      tab.setAttribute('data-active', selected ? '1' : '0');
+      if (selected) {
+        tab.setAttribute('aria-current', 'page');
+        $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
+      } else tab.removeAttribute('aria-current');
     }
+    $('zb-page-desc').textContent = pageDescriptions[name];
+    if (activeTab !== name) $('zb-body').scrollTop = 0;
+    activeTab = name;
     var pane = null;
     for (var p = 0; p < ZB_TABS.length; p++) {
       var el = $('zb-tab-' + ZB_TABS[p]);
@@ -4083,13 +4481,17 @@ export function buildPanelScript(
   $('zb-close').addEventListener('click', function () {
     if (!$('zb-panel').hidden) $('zb-fab').click();
   });
-  // Sidebar search: live-filter the nav items, like the reference sidebar.
+  // Search filters the visible client's categories without changing the open page.
   $('zb-nav-search').addEventListener('input', function () {
     var q = this.value.trim().toLowerCase();
-    var items = document.querySelectorAll('#zb-tabs .zb-tab');
-    for (var i = 0; i < items.length; i++) {
-      items[i].style.display = !q || (items[i].textContent || '').toLowerCase().indexOf(q) >= 0 ? '' : 'none';
-    }
+    var found = false;
+    navTabs.forEach(function (tab) {
+      var label = tab.querySelector('.zb-tab-label').textContent.toLowerCase();
+      var matches = !q || label.indexOf(q) >= 0;
+      tab.style.display = matches ? '' : 'none';
+      found = found || matches;
+    });
+    $('zb-nav-empty').hidden = found;
   });
 
   // --- 关于 page: plugin identity + live serve status -------------------------
@@ -4319,10 +4721,16 @@ export function buildPanelScript(
     btn.setAttribute('aria-haspopup', 'listbox');
     btn.setAttribute('aria-expanded', 'false');
     if (sel.title) btn.title = sel.title;
-    btn.style.minWidth = Math.min(300, Math.max(96, Math.ceil(wmax) + 38)) + 'px';
+    btn.style.setProperty('--zb-dd-width', Math.min(300, Math.max(96, Math.ceil(wmax) + 38)) + 'px');
     btn.innerHTML = '<span class="zb-dd-val"></span>'
       + '<span class="zb-dd-chev"><svg width="10" height="10" viewBox="0 0 10 10" fill="none">'
       + '<path d="M2 3.5 L5 6.5 L8 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+    var labelledBy = sel.getAttribute('aria-labelledby');
+    if (labelledBy && btn.id) {
+      var valueId = btn.id + '-value';
+      btn.querySelector('.zb-dd-val').id = valueId;
+      btn.setAttribute('aria-labelledby', labelledBy + ' ' + valueId);
+    }
     sel.parentNode.insertBefore(btn, sel);
     sel.classList.add('zb-dd-src');
     // The popup lives on <body>: #zb-panel is overflow:hidden and would clip
