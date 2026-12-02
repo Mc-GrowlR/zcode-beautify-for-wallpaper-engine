@@ -79,7 +79,7 @@ function makeWindow(fetchImpl?: (url: string) => Promise<{ ok: boolean; json: ()
     <li data-testid="task-item-sess_bbb"><p><span data-task-title-copy="original">第二条会话</span></p></li>
     <li data-testid="row-not-a-task"><p>nope</p></li>
   </ul>
-  <div id="conv"><div class="min-h-0 flex-1 overflow-y-auto scrollbar-gutter:stable_both-edges"><div data-row-id="r1">turn row</div></div><button data-testid="v4-turn-navigator-item-msg_x:query:2" data-turn-id="msg_x"></button></div>
+  <div id="conv"><div class="min-h-0 flex-1 overflow-y-auto scrollbar-gutter:stable_both-edges"><div data-row-id="r1">turn row</div></div><button data-testid="v4-turn-navigator-item-msg_x:query:2" data-turn-id="msg_x"></button><button data-testid="v4-turn-navigator-item-msg_y:query:3" data-turn-id="msg_y"></button><button data-testid="v4-turn-navigator-item-msg_z:query:4" data-turn-id="msg_z"></button></div>
   </body></html>`, {
     url: "http://127.0.0.1/",
     pretendToBeVisual: true,
@@ -153,6 +153,8 @@ const fixtureSession = {
   await sleep(320);
   const card = w.document.getElementById("zcode-beautify-hover-card");
   check("card opens after the delay", !!card);
+  check("sidebar rows keep the original skin (turn skin is scoped)",
+    !!card && !card.classList.contains("zcode-beautify-hov-turn"));
   check("fetch hit the tokened URL with the session id",
     calls.length === 1 && calls[0].url === "http://127.0.0.1:9223/api/session-preview?t=T1&session=sess_aaa", JSON.stringify(calls));
   const rows = card ? card.querySelectorAll(".zcode-beautify-hov-row") : [];
@@ -168,15 +170,19 @@ const fixtureSession = {
   check("rows left-aligned (facing ZCode's left-side list)",
     css.includes(".zcode-beautify-hov-row{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left"));
   check("leading dash marker shipped", css.includes('.zcode-beautify-hov-row::before{content:"–"'));
-  // …and a flat near-black borderless panel (no border rule, big radius).
+  // …and a flat near-black borderless panel (no border rule, big radius) for
+  // the SIDEBAR card. The turn-tick card is the scoped redesign and DOES ship
+  // a themed border — assert the base rule itself stays borderless.
+  const baseCardRule = (css.match(/#zcode-beautify-hover-card\{([^}]*)\}/) || [])[1] || "";
   check("flat dark card paint", css.includes("border-radius:16px") && css.includes("color-mix(in srgb,var(--color-menu")
-    && !css.includes("border:1px solid"));
+    && baseCardRule.length > 0 && !baseCardRule.includes("border:1px solid"));
   // Motion contract: entry animation, hover brighten (no bg slab), the
   // sliding indicator (shorter than the current row's long bar), and the
   // reduced-motion opt-out.
   check("card entry animation shipped", css.includes("-hov-in .16s ease-out") && css.includes("translateY(6px)"));
-  check("hover brightens text instead of a bg slab", css.includes(".zcode-beautify-hov-row:hover{color:")
-    && !css.includes("-hov-row:hover{background"));
+  const sidebarHoverRule = (css.match(/\.zcode-beautify-hov-row:hover\{([^}]*)\}/) || [])[1] || "";
+  check("sidebar hover brightens text instead of a bg slab", sidebarHoverRule.includes("color:")
+    && !sidebarHoverRule.includes("background"));
   check("current row keeps the LONG bar", css.includes('.zcode-beautify-hov-last::after{content:""'));
   check("sliding hover indicator shipped (shorter, animated)", css.includes("#zcode-beautify-hover-ind{position:absolute")
     && css.includes("width:78%") && css.includes("transition:top .14s ease-out"));
@@ -282,6 +288,8 @@ const fixtureSession = {
   hover(w, '[data-testid="v4-turn-navigator-item-msg_x:query:2"]');
   await sleep(420);
   check("side=0: turn tick still opens the card", !!w.document.getElementById("zcode-beautify-hover-card"));
+  check("side=0: turn card keeps the scoped skin",
+    w.document.getElementById("zcode-beautify-hover-card")!.classList.contains("zcode-beautify-hov-turn"));
 }
 
 // C1d: sessionHoverMax is the card WINDOW HEIGHT, never a data cap — every
@@ -433,6 +441,10 @@ const fixtureSession = {
   hover(w, '[data-testid="task-item-sess_aaa"]');
   await sleep(420);
   check("off never opens a card", !w.document.getElementById("zcode-beautify-hover-card"));
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_x:query:2"]');
+  await sleep(420);
+  check("off restores the native turn tooltip (no card, no hide rule)",
+    !w.document.getElementById("zcode-beautify-hover-card") && !w.document.getElementById("zcode-beautify-hover-style"));
 
   const { window: w2, boot: boot2 } = makeWindow(() => Promise.resolve({ ok: true, json: () => Promise.resolve(fixtureSession) }));
   boot2({}, "");
@@ -549,6 +561,179 @@ const fixtureSession = {
   const card2 = w2.document.getElementById("zcode-beautify-hover-card");
   check("tick fallback shows the selected row's full title",
     card2?.querySelector(".zcode-beautify-hov-row")?.textContent === "第一条会话的完整标题文本");
+}
+
+// C9: turn-tick redesign — the new skin is scoped to tick anchors, the tick's
+// data-turn-id marks its prompt row, moving between ticks of the same session
+// retargets in place, and click/Enter keep the card open.
+{
+  const { window: w, boot } = makeWindow(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(fixtureSession) }));
+  boot({ sessionHover: 1, sessionHoverMax: 5 }, "http://127.0.0.1:9223/api/session-preview?t=T1");
+  const css = w.document.getElementById("zcode-beautify-hover-style")!.textContent || "";
+  check("turn skin window is ~400px and shrinks with the viewport",
+    css.includes("width:min(400px,calc(100vw - 16px))"));
+  check("turn skin uses themed popover surface + fine border + soft shadow",
+    css.includes("background:var(--color-popover") && css.includes("border:1px solid var(--color-popover-border")
+    && css.includes("box-shadow:0 12px 32px"));
+  check("turn rows are 34px single-line rows", css.includes("height:34px;min-height:34px")
+    && css.includes("line-height:34px"));
+  check("matched row gets the narrow accent bar + faint tint",
+    css.includes("box-shadow:inset 3px 0 0 var(--color-primary") && css.includes("color-mix(in srgb,var(--color-primary")
+    && css.includes(" 10%,transparent)"));
+  check("hover and keyboard focus use separate feedback",
+    css.includes("-hov-turn .zcode-beautify-hov-row:hover{") && css.includes("-hov-row:focus-visible{")
+    && css.includes("outline:2px solid"));
+  check("turn card retires the sidebar's dash/underline/sliding indicators",
+    css.includes("-hov-turn .zcode-beautify-hov-row::before{content:none}")
+    && css.includes("-hov-turn .zcode-beautify-hov-last::after{content:none}")
+    && css.includes("-hov-turn #zcode-beautify-hover-ind{display:none}"));
+  check("focus bubble is a bounded themed popover", css.includes("width:max-content")
+    && css.includes("max-height:min(240px") && css.includes(".zcode-beautify-hov-tip{"));
+
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_y:query:3"]');
+  await sleep(430);
+  const card = w.document.getElementById("zcode-beautify-hover-card");
+  check("tick opens the scoped turn skin", !!card && card.classList.contains("zcode-beautify-hov-turn")
+    && card.getAttribute("role") === "dialog");
+  const rows = card ? Array.from(card.querySelectorAll(".zcode-beautify-hov-row")) : [];
+  check("matched tick row carries the marker", rows[1]?.getAttribute("data-mid") === "msg_y"
+    && rows[1]?.classList.contains("zcode-beautify-hov-match")
+    && rows[1]?.getAttribute("aria-current") === "true");
+  check("non-matched rows stay unmarked", !rows[0]?.classList.contains("zcode-beautify-hov-match")
+    && !rows[2]?.classList.contains("zcode-beautify-hov-match"));
+  check("turn rows are keyboard targets with full titles",
+    rows.every((r) => r.getAttribute("role") === "button" && r.getAttribute("tabindex") === "0"
+      && r.getAttribute("title") === r.textContent && !!r.getAttribute("aria-label")));
+  // Keyboard focus on a truncated row floats the full title (jsdom has no
+  // layout, so fake the overflow that makes the bubble eligible).
+  Object.defineProperty(rows[0]!, "scrollWidth", { value: 900, configurable: true });
+  Object.defineProperty(rows[0]!, "clientWidth", { value: 300, configurable: true });
+  rows[0]!.dispatchEvent(new (w as any).FocusEvent("focusin", { bubbles: true }));
+  const tip = card?.querySelector(".zcode-beautify-hov-tip") as HTMLElement | null;
+  check("focused truncated row shows the full-title bubble",
+    !!tip && tip.textContent === rows[0]!.textContent);
+  rows[0]!.dispatchEvent(new (w as any).FocusEvent("focusout", { bubbles: true }));
+  check("full-title bubble retires on blur", !card?.querySelector(".zcode-beautify-hov-tip"));
+  const list = card?.querySelector(".zcode-beautify-hov-list") as HTMLElement | null;
+  const maxH5 = list ? parseInt(list.style.maxHeight, 10) : NaN;
+  check("sessionHoverMax sizes the turn window at ~34px/row", Number.isFinite(maxH5) && maxH5 >= 170 && maxH5 <= 200, list?.style.maxHeight);
+
+  // same conversation, another tick: no refetch, marker moves, card stays.
+  const beforeLeft = card!.style.left;
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_z:query:4"]');
+  await sleep(60);
+  const card2 = w.document.getElementById("zcode-beautify-hover-card");
+  check("same-session tick switch keeps the SAME card", card2 === card);
+  const rows2 = card2 ? Array.from(card2.querySelectorAll(".zcode-beautify-hov-row")) : [];
+  check("marker follows the new tick", rows2[2]?.classList.contains("zcode-beautify-hov-match")
+    && rows2[1]?.classList.contains("zcode-beautify-hov-match") === false);
+  check("card stays beside the tick strip", card2!.style.left === beforeLeft);
+
+  // click a row → native turn click, card stays open.
+  let tickClicked = "";
+  w.document.querySelector('[data-testid="v4-turn-navigator-item-msg_z:query:4"]')!
+    .addEventListener("click", () => { tickClicked = "msg_z"; });
+  (rows2[2] as HTMLElement).click();
+  await sleep(20);
+  check("turn card click drives the turn tick", tickClicked === "msg_z");
+  check("turn card stays open after the click jump", !!w.document.getElementById("zcode-beautify-hover-card"));
+
+  // Enter on a focused row drives the same jump.
+  let tickClicked2 = "";
+  w.document.querySelector('[data-testid="v4-turn-navigator-item-msg_x:query:2"]')!
+    .addEventListener("click", () => { tickClicked2 = "msg_x"; });
+  (rows2[0] as HTMLElement).focus();
+  (rows2[0] as HTMLElement).dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await sleep(20);
+  check("Enter on a focused title jumps", tickClicked2 === "msg_x");
+  check("keyboard jump keeps the card open", !!w.document.getElementById("zcode-beautify-hover-card"));
+  w.document.dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check("Escape closes the turn card", !w.document.getElementById("zcode-beautify-hover-card"));
+}
+
+// C9b: keyboard route — Tab modality + focusing a tick opens the card and the
+// matched title takes focus (mouse focus must NOT steal focus).
+{
+  const { window: w, boot } = makeWindow(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(fixtureSession) }));
+  boot({ sessionHover: 1 }, "http://127.0.0.1:9223/api/session-preview?t=T1");
+  w.document.dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  (w.document.querySelector('[data-testid="v4-turn-navigator-item-msg_y:query:3"]') as HTMLElement).focus();
+  await sleep(430);
+  const card = w.document.getElementById("zcode-beautify-hover-card");
+  check("Tab-focused tick opens the turn card", !!card && card.classList.contains("zcode-beautify-hov-turn"));
+  check("matched title takes keyboard focus", (w.document.activeElement as HTMLElement | null)?.getAttribute("data-mid") === "msg_y");
+  // mouse-focused tick (no Tab modality) must not open a card.
+  w.document.dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  (w.document.body as HTMLElement).dispatchEvent(new (w as any).MouseEvent("pointerdown", { bubbles: true }));
+  (w.document.querySelector('[data-testid="v4-turn-navigator-item-msg_x:query:2"]') as HTMLElement).focus();
+  await sleep(380);
+  check("pointer-modality focus does not auto-open the card", !w.document.getElementById("zcode-beautify-hover-card"));
+}
+
+// C9c: placement + matched-row scrolling — right-side flip, viewport clamp on
+// resize, and the matched turn landing in the visible window.
+{
+  const { window: w, boot } = makeWindow(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(fixtureSession) }));
+  boot({ sessionHover: 1 }, "http://127.0.0.1:9223/api/session-preview?t=T1");
+  const tick = w.document.querySelector('[data-testid="v4-turn-navigator-item-msg_z:query:4"]') as HTMLElement;
+  tick.getBoundingClientRect = () => ({ x: 900, y: 200, top: 200, bottom: 210, left: 900, right: 924, width: 24, height: 10, toJSON() {} }) as DOMRect;
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_z:query:4"]');
+  await sleep(430);
+  const card = w.document.getElementById("zcode-beautify-hover-card");
+  check("turn card flips to the LEFT when the right side lacks room", card?.style.left === "492px", card?.style.left);
+  // anchor moves down (scroll) → follow, clamped inside the viewport
+  tick.getBoundingClientRect = () => ({ x: 900, y: 950, top: 950, bottom: 960, left: 900, right: 924, width: 24, height: 10, toJSON() {} }) as DOMRect;
+  w.document.body.dispatchEvent(new (w as any).Event("scroll", { bubbles: true }));
+  check("moved anchor re-places the card (clamped to the viewport)", card?.style.top === "560px", card?.style.top);
+  // narrow window → card still clamped on-screen (fallback width 400)
+  Object.defineProperty(w, "innerWidth", { value: 360, configurable: true });
+  w.dispatchEvent(new (w as any).Event("resize"));
+  check("resize clamps the card into a narrow viewport", card?.style.left === "8px", card?.style.left);
+  w.document.dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+}
+
+// C9d: opening on a middle tick scrolls ITS row into the visible window (and a
+// same-session retarget scrolls the new one), not merely the newest row.
+{
+  const manySession = {
+    ok: true,
+    title: "多轮会话",
+    updatedAt: Date.now(),
+    omitted: 0,
+    prompts: Array.from({ length: 12 }, (_, i) => ({ at: i, text: `提问 ${i}`, mid: `msg_p${i}` })),
+  };
+  const { window: w, boot } = makeWindow(() =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(manySession) }));
+  for (const i of [5, 9]) {
+    const t = w.document.createElement("button");
+    t.setAttribute("data-testid", `v4-turn-navigator-item-msg_p${i}:query:${i}`);
+    t.setAttribute("data-turn-id", `msg_p${i}`);
+    w.document.getElementById("conv")!.appendChild(t);
+  }
+  boot({ sessionHover: 1, sessionHoverMax: 5 }, "http://127.0.0.1:9223/api/session-preview?t=T1");
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_p5:query:5"]');
+  await sleep(430);
+  const card = w.document.getElementById("zcode-beautify-hover-card");
+  const list = card?.querySelector(".zcode-beautify-hov-list") as HTMLElement | null;
+  const rows = card ? Array.from(card.querySelectorAll(".zcode-beautify-hov-row")) as HTMLElement[] : [];
+  // jsdom has no layout — give the list/rows the sizes the browser would.
+  if (list && rows.length === 12) {
+    Object.defineProperty(list, "clientHeight", { value: 170, configurable: true });
+    Object.defineProperty(list, "scrollHeight", { value: 408, configurable: true });
+    rows.forEach((r, i) => {
+      Object.defineProperty(r, "offsetTop", { value: i * 34, configurable: true });
+      Object.defineProperty(r, "offsetHeight", { value: 34, configurable: true });
+    });
+  }
+  hover(w, '[data-testid="v4-turn-navigator-item-msg_p9:query:9"]');
+  await sleep(40);
+  const rows2 = card ? Array.from(card.querySelectorAll(".zcode-beautify-hov-row")) as HTMLElement[] : [];
+  check("retarget marks the ninth turn", rows2[9]?.classList.contains("zcode-beautify-hov-match")
+    && !rows2[5]?.classList.contains("zcode-beautify-hov-match"));
+  check("matched row is scrolled to the middle of the window", list?.scrollTop === 238, String(list?.scrollTop));
 }
 
 // --- part D: sessionStore reader (fixture db, skipped without node:sqlite) ----

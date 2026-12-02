@@ -1,6 +1,6 @@
 {
   "name": "zcode-beautify",
-  "version": "6.4.1",
+  "version": "6.5.0",
   "description": "Beautify the ZCode desktop client: import a background wallpaper and adapt the UI colors with Material Design 3 (Monet) dynamic color. Experimental CDP injection is explicit opt-in (disabled by default); /install-overlay adds a startup loader to app.asar so the look survives client updates and cleared plugin settings.",
   "author": {
     "name": "Mc-GrowlR"
@@ -13,6 +13,8 @@
     "zcode-beautify": {
       "command": "node",
       "args": [
+        "--max-semi-space-size=1",
+        "--optimize-for-size",
         "${CLAUDE_PLUGIN_ROOT}/dist/mcp/server.js"
       ],
       "env": {

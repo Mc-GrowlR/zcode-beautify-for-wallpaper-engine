@@ -8,6 +8,7 @@ import { DEFAULT_BUBBLE_LOOK, normalizeBubbleLook, type BubbleLookConfig, type B
 import { normalizeComponentLook, workbuddyComponentCss, type ComponentLookConfig } from "./componentLook.js";
 import { loadWallpaper, type WallpaperAssets } from "./monet.js";
 import { buildVariableOverrides, buildTransparencyOverrides } from "./tokens.js";
+import { buildPrismCss, normalizePrism, DEFAULT_PRISM, type PrismConfig } from "./prism.js";
 import { target } from "./target.js";
 import { dataDir } from "./launch.js";
 import fs from "node:fs";
@@ -551,6 +552,8 @@ export interface BeautifyConfig {
   bubbleLook?: Partial<BubbleLookConfig>;
   /** WorkBuddy-only component look (组件精修); absent = stock WorkBuddy. */
   componentLook?: Partial<ComponentLookConfig>;
+  /** Prism 主题 (ZCode only); absent/disabled = original wallpaper + Monet look. */
+  prism?: Partial<PrismConfig>;
   /** Session-list running indicator look (运行中图标); absent = stock spinner. */
   taskSpinnerLook?: Partial<TaskSpinnerLookConfig>;
   /** Conversation-footer loading icon (会话底部加载图标); absent = stock. */
@@ -613,6 +616,8 @@ export interface BuiltPayload {
    * nothing was injected. Always populated (ZCode gets the disabled default).
    */
   componentLook: ComponentLookConfig;
+  /** Prism 主题 options; `enabled: false` keeps the original look. */
+  prism: PrismConfig;
   /**
    * Session-list running indicator look (运行中图标); `image` here is the
    * RESOLVED paint URL (media endpoint / data URI), "" = stock spinner.
@@ -662,6 +667,16 @@ export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, m
   // ZCode-only prompt-queue mask applies, and which chat extras exist at all.
   const app = target();
   const chatUi = app.supportsChatUi;
+  // Prism is ZCode-only (its tokens/selectors are ZCode's). WorkBuddy always
+  // gets the disabled default, so a config copied between targets cannot
+  // inject Prism rules into a DOM that does not have those components.
+  const prism = app.tokens === "wb" ? normalizePrism(undefined) : normalizePrism(config.prism);
+  const prismOn = prism.enabled;
+  // Whether a wallpaper layer will actually paint behind the UI decides the
+  // Prism surface alphas: with no wallpaper the palette must stay opaque.
+  const hasWallpaperLayer = Boolean(
+    config.wallpaperVisible && (config.sceneVideoUrl || assets || (config.wallpaperPath && fs.existsSync(config.wallpaperPath)))
+  );
 
   // "smart" resolves to the analyzed suggestion at build time, so the injected
   // CSS only ever deals with cover or contain.
@@ -760,7 +775,7 @@ ${rootSelector} { background: transparent !important; }
   mask-repeat: no-repeat;
 }`);
 
-  if (assets) {
+  if (assets && !prismOn) {
     // Monet recolors the UI from the wallpaper; the wallpaper toggle only
     // decides whether the picture is visible at all. With Monet off we still
     // need transparency, otherwise the opaque UI hides the wallpaper.
@@ -783,6 +798,13 @@ ${rootSelector} { background: transparent !important; }
     : normalizeComponentLook(undefined);
   if (app.tokens === "wb" && componentLook.enabled) {
     parts.push(workbuddyComponentCss(componentLook));
+  }
+  // Prism 主题 (ZCode only): the fixed palette owns every semantic color while
+  // enabled, so the Monet block above is skipped. The wallpaper layer itself
+  // stays untouched; only the alpha of the Prism surfaces depends on whether a
+  // wallpaper actually paints (no wallpaper => opaque palette).
+  if (prismOn) {
+    parts.push(buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim }));
   }
   // Library images stream over the serve media endpoint instead of a base64
   // data URI: a multi-MB payload means a huge CDP evaluate + a second decode
@@ -845,6 +867,7 @@ ${rootSelector} { background: transparent !important; }
     chatLook,
     bubbleLook: chatUi ? normalizeBubbleLook(config.bubbleLook) : normalizeBubbleLook(undefined),
     componentLook,
+    prism,
     taskSpinnerLook: chatUi ? spinnerLook : normalizeTaskSpinnerLook(undefined),
     chatLoadLook: chatUi ? chatLoadLook : normalizeChatLoadLook(undefined),
     // 会话列表分页: ZCode-only (the virtual-project-tasks list does not exist

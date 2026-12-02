@@ -1,10 +1,10 @@
 /**
- * T39 PLATFORM COMPAT: the platform branches that make the plugin work off
+ * T40 PLATFORM COMPAT: the platform branches that make the plugin work off
  * Windows, exercised on every platform by injecting the platform instead of
  * reading process.platform. No fs access beyond os.homedir(), no child
  * processes, no network.
  *
- * Run: npx tsx test/t39-platform-compat.ts   (also part of: npm test)
+ * Run: npx tsx test/t40-platform-compat.ts   (also part of: npm test)
  */
 import os from "node:os";
 import path from "node:path";
@@ -70,7 +70,9 @@ check("guide: Wallpaper Engine section is platform-independent", getInstallGuide
 
 // --- client discovery on macOS --------------------------------------------------
 const zcode = TARGETS.zcode;
-const inApplications = (app: string) => `/Applications/${app}.app/Contents/MacOS/${app}`;
+// path.join, not a template: the candidate builder uses the host separators
+// when the platform is injected, so the expectation must too (Windows host).
+const inApplications = (app: string) => path.join("/Applications", `${app}.app`, "Contents", "MacOS", app);
 const inUserApplications = (app: string) => path.join(os.homedir(), "Applications", `${app}.app`, "Contents", "MacOS", app);
 withEnv("ZCODE_APP_PATH", undefined, () => {
   const c = executableCandidates(zcode, "darwin");
@@ -78,7 +80,7 @@ withEnv("ZCODE_APP_PATH", undefined, () => {
 });
 withEnv("ZCODE_APP_PATH", "/Volumes/Tools/ZCode.app", () => {
   const c = executableCandidates(zcode, "darwin");
-  check("macOS: ZCODE_APP_PATH pointing at a .app bundle resolves the executable inside", c[0] === "/Volumes/Tools/ZCode.app/Contents/MacOS/ZCode", c[0]);
+  check("macOS: ZCODE_APP_PATH pointing at a .app bundle resolves the executable inside", c[0] === path.join("/Volumes/Tools/ZCode.app", "Contents", "MacOS", "ZCode"), c[0]);
   check("macOS: the defaults still follow an override", same(c.slice(1), [inApplications("ZCode"), inUserApplications("ZCode")]), c.slice(1).join(" | "));
 });
 withEnv("ZCODE_APP_PATH", "/opt/zcode-bin/ZCode", () => {
@@ -106,5 +108,5 @@ for (const ext of ["mp4", "webm", "mov", "m4v"]) {
 }
 check("video: other extensions stay unknown", !hasVideoExtension("clip.mkv") && detectWallpaperType("/no/such/dir/clip.mkv") === "unknown");
 
-console.log(failed ? `\nT39: ${failed} check(s) FAILED` : "\nT39: all checks passed");
+console.log(failed ? `\nT40: ${failed} check(s) FAILED` : "\nT40: all checks passed");
 process.exit(failed ? 1 : 0);

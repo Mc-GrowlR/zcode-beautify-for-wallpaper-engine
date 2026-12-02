@@ -26,6 +26,7 @@ import {
 } from "./cdp.js";
 import { buildPayload, DEFAULT_CONFIG, normalizeBubbleLook, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, resolveSpinnerImageRef, type BeautifyConfig, type RotationConfig, type RotationEntry, type RotationMode, type RotationPlan } from "./inject.js";
 import { normalizeComponentLook } from "./componentLook.js";
+import { normalizePrism } from "./prism.js";
 import { loadWallpaper, extractPalette, type WallpaperAssets } from "./monet.js";
 import { themeFromSourceColor, argbFromRgb } from "@material/material-color-utilities";
 import { buildPanelScript } from "../panel/panelScript.js";
@@ -437,6 +438,10 @@ function publicConfig(config: BeautifyConfig) {
     bubbleLook: normalizeBubbleLook(config.bubbleLook),
     // 组件精修 (WorkBuddy-only): normalized look for the panel's 组件 tab.
     componentLook: normalizeComponentLook(config.componentLook),
+    // Prism 主题: normalized options for the 外观 tab. WorkBuddy hides the
+    // section in the panel and buildPayload forces it off, but the stored
+    // object is echoed so a config round-trip never loses the user's choices.
+    prism: normalizePrism(config.prism),
     // 运行中图标: normalized look plus the RESOLVED paint URL so the panel can
     // preview exactly what the sidebar will show ("" = stock spinner). The
     // 完成未读 / 出错 slots get their own resolved preview URLs.
@@ -549,6 +554,12 @@ function sanitize(body: any): Partial<BeautifyConfig> {
   // posts every field, the normalizer clamps and fills the rest.
   if (body?.componentLook && typeof body.componentLook === "object") {
     out.componentLook = normalizeComponentLook(body.componentLook);
+  }
+  // Prism 主题: same full-object contract. Every write path (panel POST,
+  // config import, MCP apply_options) funnels through here, so the validation
+  // and merge rules stay identical.
+  if (body?.prism && typeof body.prism === "object") {
+    out.prism = normalizePrism(body.prism);
   }
   // 运行中图标: same contract as bubbleLook — the panel always posts the full
   // object; normalizeTaskSpinnerLook fills/clamps the rest. The image REF is
@@ -712,6 +723,7 @@ async function holdSession(
     videoVolume: payload.videoVolume,
     chatLook: payload.chatLook,
     bubbleLook: payload.bubbleLook,
+    prism: payload.prism,
     spinnerLook: payload.taskSpinnerLook,
     chatLoadLook: payload.chatLoadLook,
     listPaging: payload.listPaging,
@@ -794,6 +806,7 @@ async function pushConfigToSessions(config: BeautifyConfig): Promise<number> {
     videoVolume: payload.videoVolume,
     chatLook: payload.chatLook,
     bubbleLook: payload.bubbleLook,
+    prism: payload.prism,
     spinnerLook: payload.taskSpinnerLook,
     chatLoadLook: payload.chatLoadLook,
     listPaging: payload.listPaging,
@@ -1383,9 +1396,11 @@ export async function startServe(opts: ServeOptions): Promise<void> {
 
       if (req.method === "POST" && url.pathname === "/api/reset") {
         const stored = loadConfig();
-        // Back up the wallpaper config so /api/restore can bring it back
-        // without re-importing the image.
-        if (stored.wallpaperPath && fs.existsSync(stored.wallpaperPath)) {
+        // Back up the appearance so /api/restore can bring it back without
+        // re-importing the image. A Prism-only look (no wallpaper) is just as
+        // restorable as a wallpaper one, so the backup is not gated on the
+        // wallpaper file existing.
+        if ((stored.wallpaperPath && fs.existsSync(stored.wallpaperPath)) || stored.prism?.enabled === true) {
           fs.mkdirSync(dataDir(), { recursive: true });
           fs.writeFileSync(backupFile(), JSON.stringify(stored));
         }
@@ -1417,6 +1432,10 @@ export async function startServe(opts: ServeOptions): Promise<void> {
           mediaType: undefined,
           sceneHash: undefined,
           sceneVideoUrl: undefined,
+          // Restore-default also leaves Prism: the fixed palette is part of the
+          // look being cleared. The backup above keeps the options for
+          // /api/restore.
+          prism: { ...normalizePrism(stored.prism), enabled: false },
           ...(cleared ? { rotation: cleared } : {}),
         };
         saveConfig(resetCfg);
@@ -2066,6 +2085,9 @@ export async function startServe(opts: ServeOptions): Promise<void> {
             mediaType: stored.mediaType,
             sceneHash: stored.sceneHash,
             rotation: normalizeRotation(stored.rotation),
+            // Prism 主题 rides the same export/import contract as the rest of
+            // the appearance (sanitize() validates on import).
+            prism: normalizePrism(stored.prism),
           },
         });
         return;

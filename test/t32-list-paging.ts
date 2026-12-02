@@ -285,6 +285,10 @@ const base: BeautifyConfig = { ...DEFAULT_CONFIG, monet: true, wallpaperVisible:
       !!tot3 && tot3.textContent === "还有 8 条" && tot3.previousSibling === oldMore && tot3.nextSibling === oldLess,
       `t=${tot3 && tot3.textContent}`);
     check("C6 grafted span restyled to the current values", tot3.style.fontSize === "12px" && tot3.style.whiteSpace === "nowrap" && tot3.style.opacity === "0.65");
+    // Legacy bars hold plain classless buttons; the new generation must mark
+    // them so the stylesheet fixes their 16px font in place (no rebuild).
+    check("C6 legacy classless buttons gain the fallback marker",
+      oldMore.getAttribute("data-zb-list-fallback") === "1" && oldLess.getAttribute("data-zb-list-fallback") === "1");
   }
 
   // C7: collapseAll=0 — 收起 steps back by `step` per click instead of one
@@ -309,6 +313,38 @@ const base: BeautifyConfig = { ...DEFAULT_CONFIG, monet: true, wallpaperVisible:
     moreC7.click();
     check("C7 MORE re-expands normally afterwards", visibleRows(list) === 7, `v=${visibleRows(list)}`);
     check("C7 收起 returns while expanded", lessC7.style.display !== "none");
+  }
+
+  // C8: a list shorter than the stock page never mounts the native 显示更多,
+  // so the toolbar is built from plain fallback buttons. Live bug: they had no
+  // ZCode classes and inherited the container's 16px — with only 1 row left
+  // 显示更多 rendered visibly larger than the 12px 还有 1 条 beside it.
+  {
+    const w = makeWindow();
+    const { list } = mountSidebar(w, { total: 4 });
+    const boot = (lp: any) => buildBootstrapScript({ css: "", listPaging: lp });
+    w.eval(boot({ initial: 3, step: 6, collapse: 1, showTotal: 1, collapseAll: 1 }));
+    check("C8 small list never mounts the native button", !list.querySelector("button[data-task-list-show-more]"));
+    const bar = list.querySelector(":scope > div[data-zb-list-bar]");
+    const more8 = bar?.querySelector("[data-zb-list-more]") as any;
+    const less8 = bar?.querySelector("[data-zb-list-less]") as any;
+    const total8 = bar?.querySelector("[data-zb-list-total]") as any;
+    check("C8 fallback buttons carry the restyle marker",
+      more8 && more8.getAttribute("data-zb-list-fallback") === "1"
+      && less8 && less8.getAttribute("data-zb-list-fallback") === "1"
+      && !more8.className && !less8.className);
+    check("C8 收起 no longer borrows MORE's marker", less8 && !less8.hasAttribute("data-zb-list-more"));
+    check("C8 stylesheet targets fallback buttons with the native 14px token",
+      w.document.getElementById("zcode-beautify-list-style")?.textContent?.includes(
+        "[data-zb-list-bar] > button[data-zb-list-fallback]{font-family:inherit;font-size:var(--text-ui-base,14px)") === true);
+    check("C8 stylesheet keeps the native ml-8.5 indent on fallback buttons",
+      w.document.getElementById("zcode-beautify-list-style")?.textContent?.includes(
+        "margin:0 0 0 calc(var(--spacing,0.25rem) * 8.5)") === true);
+    check("C8 one-left state: count and MORE both offered",
+      total8 && total8.textContent === "还有 1 条" && more8.style.display !== "none", `t=${total8 && total8.textContent}`);
+    more8.click();
+    check("C8 MORE reveals the last row and the count disappears",
+      visibleRows(list) === 4 && total8.textContent === "" && more8.style.display === "none");
   }
 
   // C3: initial=0 cleans everything up (also from the fast path).

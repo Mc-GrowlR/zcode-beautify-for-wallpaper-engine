@@ -31,6 +31,7 @@ const pluginFiles = [
   "runtime/overlay-monitor.cjs",
   "dist/cli.js",
   "dist/mcp/server.js",
+  ...listDistChunks(),
   "README.md",
   "README.zh-CN.md",
   "CHANGES.md",
@@ -71,4 +72,11 @@ function listFiles(dir) {
     else out.push(full);
   }
   return out;
+}
+
+/** Lazy chunks emitted next to the MCP entry (see scripts/bundle.mjs). */
+function listDistChunks() {
+  const dir = "dist/mcp/chunks";
+  if (!fs.existsSync(dir)) throw new Error(`missing ${dir} — run npm run bundle`);
+  return listFiles(dir).map((full) => full.split(path.sep).join("/"));
 }
