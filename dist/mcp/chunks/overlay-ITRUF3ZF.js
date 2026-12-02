@@ -4,11 +4,11 @@ import {
   dataDir,
   experimentalEnabled,
   loadConfig
-} from "./chunk-KYR7BTUZ.js";
+} from "./chunk-HYEAXDTU.js";
 import {
   findExecutable,
   target
-} from "./chunk-XDXOEJP4.js";
+} from "./chunk-JA44KXVF.js";
 import "./chunk-MPJSK6NC.js";
 
 // dist/core/overlay.js
@@ -50,7 +50,8 @@ function findAppAsar(app = target()) {
     return path.resolve(override);
   const exe = findExecutable(app);
   if (!exe) {
-    throw new Error(`${app.appName} executable not found; set ${app.exeEnvVars[0]} (or install the client) and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
+    const hint = process.platform === "darwin" ? `set ${app.macExeEnvVar} to ${app.appName}.app` : `set ${app.exeEnvVars[0]} (or install the client)`;
+    throw new Error(`${app.appName} executable not found; ${hint} and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
   }
   const exeDir = path.dirname(exe);
   if (process.platform === "darwin" && app.id === "zcode") {

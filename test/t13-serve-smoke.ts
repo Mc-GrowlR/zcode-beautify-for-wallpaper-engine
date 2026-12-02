@@ -64,6 +64,9 @@ const child = spawn(
       ZCODE_BEAUTIFY_SKIP_LAUNCHERS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
+    // tsx re-spawns the real serve as a grandchild: on POSIX only its process
+    // group reaches it from here (taskkill /T does that job on Windows).
+    detached: process.platform !== "win32",
   },
 );
 let bootLog = "";
@@ -160,7 +163,13 @@ if (booted) {
 }
 
 // --- teardown: kill the whole child tree, drop the sandbox ----------------------
-try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
+try {
+  if (process.platform === "win32") {
+    execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    process.kill(-child.pid!, "SIGKILL"); // the group the detached spawn created
+  }
+} catch { /* already gone */ }
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
 
 console.log(failed ? `\nT13: ${failed} check(s) FAILED` : "\nT13: all checks passed");

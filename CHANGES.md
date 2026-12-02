@@ -32,6 +32,13 @@
 > 6.4.2：修复会话列表分页「显示更多」字号偶尔变大、位置贴左边（用户实测反馈）——列表总条数不足一页（原生「显示更多」从未挂载）或工具条在原生按钮退役后重建时，工具条按钮是没有任何样式类的裸 `<button>`：既继承列表容器的 16px（比旁边 12px 的「还有 1 条」明显偏大），又丢掉了原生按钮的 `ml-8.5` 左缩进（34px）；现在裸按钮按 ZCode 原生 ghost 按钮的 `--text-ui-base`（14px）、`--color-foreground-subtlest` 令牌与 8.5 档缩进统一排版，旧代工具条上的同类按钮就地补标重刷，无需重载页面。
 > 6.2.0：气泡工坊（Bubble Studio）——ZCode 3.16+ 的 MCP Apps 交互页：改气泡样式后对话内直接展开画廊，预览/试穿/微调/保存配方；侧栏常驻入口 + 三个新 MCP 工具。会话概览悬停卡——鼠标停在侧边栏会话行约 0.3 秒即弹出该会话的全部提问列表（按用户参考图样式：无头部纯列表、右对齐、行尾短横线、最新一条白色加粗），开启期间替换官方的工作区悬停卡。
 > 6.5.0：Prism 主题——以 RMvdesi/obsidian-prism v1.0.8 为视觉基线，在「外观」页新增四套固定色板（Obsidian Dark / Warm Charcoal / Daylight Crystal / Warm Alabaster，自动跟随宿主明暗与上游 warm→alabaster 联动）、五档强调色（跟随模型 / 钴蓝 / 鸢尾紫 / 琥珀 / 石墨）、三档圆角、聊天与代码字体独立选择 + 自定义字体 + 代码连字、环境光/暗色光晕/动效档位/首页光晕与涟漪/会话涟漪/平滑光标/侧栏紧凑、全效/专注/节能场景预设；Smoked Obsidian 切面描边覆盖侧栏、首页、输入框、消息气泡、工具卡、文件/Diff 标签、代码块、菜单与弹窗。Prism 开启时固定色板接管配色、Monet 暂停但壁纸层与压暗/模糊/遮罩继续工作，关闭即恢复原壁纸/莫奈/锁色设置；配置导入导出、重置/恢复、CLI（`--prism*`）与 MCP `apply_options.prism` 共用同一校验与合并规则。同批加入「通用 → 面板外观 → 面板风格」：插件设置面板可在经典（改版前蓝紫磨砂玻璃）与新版（墨绿卡片式）之间即时切换，选择存 localStorage 并跨窗口同步；对话左侧轮次刻度的悬停标题预览重做（400px/34px 行、匹配轮次高亮、键盘可开卡与跳转、完整标题气泡），工具调用卡与展开后的命令/输出外框统一为 12/10/8px 三级层级并补齐内边距。
+> 未发布：macOS 兼容修复——ffmpeg 改为扫描 PATH + Homebrew 目录；「打开目录」按平台调用并补上 error 监听；客户端路径支持 `ZCODE_APP_PATH` 与 `~/Applications`；视频壁纸支持 `.mov` / `.m4v`；测试清理跨平台。
+
+## 未发布 — macOS 兼容修复
+
+- **问题（macOS 实测）**：README 标称支持 macOS，但有几处实际不可用——ffmpeg 只用 Windows 的 `where` 查找，装了也永远报「未检测到」，视频壁纸无法导入；面板「打开目录」写死 `explorer`，在 macOS 上 `spawn` 失败后抛出未处理的 `error` 事件，直接让 serve 退出；ZCode 装在 `~/Applications` 或自定义位置时 `launch` 找不到，报错却让用户设置 Windows 的 `ZCODE_WINDOWS_APP_INSTALL_DIR`；QuickTime 视频（iPhone 录像的 `.mov` / `.m4v`）被判为未知类型拒收。
+- **修复**：非 Windows 平台直接扫描 `PATH` 查找 ffmpeg，macOS 额外探测 `/opt/homebrew/bin` 与 `/usr/local/bin`（从 Dock 启动的应用不继承终端 PATH），安装指引按平台给出 `brew install ffmpeg`；「打开目录」按平台调用 `explorer` / `open` / `xdg-open` 并监听 `error`；macOS 上新增 `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH`（指向 `.app` 或其内部可执行文件），并补查 `~/Applications`，找不到时的报错改为提示对应平台的变量名；视频壁纸新增 `.mov` / `.m4v`；`launch` 启动客户端前剔除环境里的 `ELECTRON_RUN_AS_NODE`（CLI 以 Electron 内置 Node 运行时会继承该变量，客户端会被当成纯 Node 进程启动）。Windows 分支的行为与文案逐字不变。
+- **测试**：新增 `test/t40-platform-compat.ts`（注入平台参数覆盖打开目录命令、ffmpeg 查找目录、按平台的安装指引、macOS 客户端候选路径、启动环境、视频扩展名），串入 `npm test`；`t1` 增加 `.mov` / `.m4v` 用例；`t13` / `t20` / `t35` 的进程清理改为跨平台——Windows 仍用 `taskkill /T /F`，其它平台按进程组结束，修复每跑一轮 `npm test` 遗留 serve 进程的问题。macOS 上 `npm test` 全部通过；Windows 分支未在 macOS 上运行，只做了逐行核对。
 
 ## 6.5.0 — Prism 主题 · 面板双皮肤 · 轮次标题预览
 

@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   spawnServeDetached
-} from "./chunks/chunk-GLFIGJKO.js";
+} from "./chunks/chunk-VRIGW4FY.js";
 import {
   normalizeBubbleLook
 } from "./chunks/chunk-VNKHGGEA.js";
@@ -12,17 +12,17 @@ import {
 } from "./chunks/chunk-UT22KWFD.js";
 import {
   detectWallpaperType
-} from "./chunks/chunk-ZTWRHNUW.js";
+} from "./chunks/chunk-GGDNSB2C.js";
 import {
   VERSION,
   dataDir,
   ensureExperimentalGate,
   experimentalEnabled,
   loadConfig
-} from "./chunks/chunk-KYR7BTUZ.js";
+} from "./chunks/chunk-HYEAXDTU.js";
 import {
   target
-} from "./chunks/chunk-XDXOEJP4.js";
+} from "./chunks/chunk-JA44KXVF.js";
 import {
   __commonJS,
   __export,
@@ -37093,7 +37093,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-UJ7HO4R7.js");
+var loadSession = () => import("./chunks/session-6NI3C5LS.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37156,14 +37156,14 @@ function bootstrapServe() {
     }
     const apiPort = cfg.apiPort ?? target().apiPort;
     spawnServeDetached(apiPort, cliJs);
-    import("./chunks/overlay-I3HZS3EK.js").then((m) => m.autoHealOverlay()).catch(() => {
+    import("./chunks/overlay-ITRUF3ZF.js").then((m) => m.autoHealOverlay()).catch(() => {
     });
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1e3) })}`);
     }
     if (!claimLauncherCheck())
       return;
-    import("./chunks/launchers-OIH7656T.js").then((m) => m.repairLaunchers({ port: loadConfig().port ?? target().cdpPort }).then((report) => {
+    import("./chunks/launchers-RARESG7P.js").then((m) => m.repairLaunchers({ port: loadConfig().port ?? target().cdpPort }).then((report) => {
       if (report.error) {
         releaseLauncherCheck();
         console.error(`launcher check failed: ${report.error}`);
@@ -37574,7 +37574,7 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-KRGPIHAE.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-VCAC6Y5F.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
@@ -37604,7 +37604,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-KRGPIHAE.js");
+    const { disableExperimental } = await import("./chunks/experimental-VCAC6Y5F.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {
@@ -37643,7 +37643,7 @@ server.registerTool("repair_launchers", {
   try {
     const mode = action ?? "add";
     const port = loadConfig().port ?? target().cdpPort;
-    const { repairLaunchers } = await import("./chunks/launchers-OIH7656T.js");
+    const { repairLaunchers } = await import("./chunks/launchers-RARESG7P.js");
     const report = await repairLaunchers({ port, action: mode, dryRun: dry_run });
     if (report.error) {
       return { content: [{ type: "text", text: `Could not scan launch entries: ${report.error}` }], isError: true };

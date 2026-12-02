@@ -4,8 +4,11 @@ import { createRequire } from 'node:module'; const require = createRequire(impor
 import fs from "node:fs";
 import path from "node:path";
 var IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
-var VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm"]);
+var VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm", ".mov", ".m4v"]);
 var SCENE_ENTRY_EXTENSIONS = /* @__PURE__ */ new Set([".pkg", ".json"]);
+function hasVideoExtension(name) {
+  return VIDEO_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
 function detectWallpaperType(input) {
   const ext = path.extname(input).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext))
@@ -74,5 +77,6 @@ function detectFromDirectoryContents(dir) {
 }
 
 export {
+  hasVideoExtension,
   detectWallpaperType
 };

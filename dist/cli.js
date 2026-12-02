@@ -1113,14 +1113,22 @@ function isTargetId(v) {
 function fallbackCdpPorts(app = target()) {
   return app.id === "zcode" ? [9229] : [];
 }
-function executableCandidates(app = target()) {
-  if (process.platform === "win32") {
+function executableCandidates(app = target(), platform = process.platform) {
+  if (platform === "win32") {
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
-  if (process.platform === "darwin") {
-    return app.id === "workbuddy" ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"] : ["/Applications/ZCode.app/Contents/MacOS/ZCode"];
-  }
+  if (platform === "darwin")
+    return macCandidates(app);
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
+}
+function macCandidates(app) {
+  const executable = (bundle) => path.join(bundle, "Contents", "MacOS", app.appName);
+  const override = process.env[app.macExeEnvVar];
+  return [
+    ...override ? [override.toLowerCase().endsWith(".app") ? executable(override) : override] : [],
+    executable(`/Applications/${app.appName}.app`),
+    executable(path.join(os.homedir(), "Applications", `${app.appName}.app`))
+  ];
 }
 function findExecutable(app = target()) {
   return executableCandidates(app).find((p2) => {
@@ -1169,6 +1177,7 @@ var init_target = __esm({
       appName: "ZCode",
       exeName: "ZCode.exe",
       exeEnvVars: ["ZCODE_WINDOWS_APP_INSTALL_DIR"],
+      macExeEnvVar: "ZCODE_APP_PATH",
       tokens: "color",
       dataDirEnvVars: ["ZCODE_BEAUTIFY_DATA_DIR"],
       cdpPort: 9222,
@@ -1201,6 +1210,7 @@ var init_target = __esm({
       appName: "WorkBuddy",
       exeName: "WorkBuddy.exe",
       exeEnvVars: ["WORKBUDDY_EXE_PATH", "WORKBUDDY_WINDOWS_APP_INSTALL_DIR", "WORKBUDDY_APP_INSTALL_DIR"],
+      macExeEnvVar: "WORKBUDDY_APP_PATH",
       tokens: "wb",
       dataDirEnvVars: ["WORKBUDDY_BEAUTIFY_DATA_DIR"],
       cdpPort: 9333,
@@ -114809,6 +114819,7 @@ var init_version = __esm({
 // dist/core/launch.js
 var launch_exports = {};
 __export(launch_exports, {
+  appSpawnEnv: () => appSpawnEnv,
   configFile: () => configFile,
   dataDir: () => dataDir,
   ensureExperimentalGate: () => ensureExperimentalGate,
@@ -114935,6 +114946,11 @@ async function isAppProcessRunning(t2 = target()) {
     return false;
   }
 }
+function appSpawnEnv(env = process.env) {
+  const out = { ...env };
+  delete out.ELECTRON_RUN_AS_NODE;
+  return out;
+}
 async function launchApp(port, t2 = target()) {
   const { listTargets: listTargets2 } = await Promise.resolve().then(() => (init_cdp(), cdp_exports));
   try {
@@ -114944,8 +114960,9 @@ async function launchApp(port, t2 = target()) {
   }
   const exe = findAppExecutable(t2);
   if (!exe) {
+    const hint = process.platform === "darwin" ? `set ${t2.macExeEnvVar} to ${t2.appName}.app` : `set ${t2.exeEnvVars[0]} (or the install dir)`;
     const manual = executableCandidates(t2).slice(0, 3).join(", ");
-    throw new Error(`${t2.appName} executable not found; set ${t2.exeEnvVars[0]} (or the install dir) and retry. Looked in: ${manual}`);
+    throw new Error(`${t2.appName} executable not found; ${hint} and retry. Looked in: ${manual}`);
   }
   if (await isAppProcessRunning(t2)) {
     return { started: false, reason: "running-without-cdp" };
@@ -114953,7 +114970,8 @@ async function launchApp(port, t2 = target()) {
   const child = spawn(exe, [`--remote-debugging-port=${port}`, ...t2.launchArgs], {
     detached: true,
     stdio: "ignore",
-    windowsHide: true
+    windowsHide: true,
+    env: appSpawnEnv()
   });
   child.unref();
   let up = false;
@@ -115441,6 +115459,9 @@ var init_inject = __esm({
 // dist/core/wallpaperType.js
 import fs6 from "node:fs";
 import path4 from "node:path";
+function hasVideoExtension(name) {
+  return VIDEO_EXTENSIONS.has(path4.extname(name).toLowerCase());
+}
 function detectWallpaperType(input) {
   const ext = path4.extname(input).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext))
@@ -115512,7 +115533,7 @@ var init_wallpaperType = __esm({
   "dist/core/wallpaperType.js"() {
     "use strict";
     IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
-    VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm"]);
+    VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([".mp4", ".webm", ".mov", ".m4v"]);
     SCENE_ENTRY_EXTENSIONS = /* @__PURE__ */ new Set([".pkg", ".json"]);
   }
 });
@@ -115520,6 +115541,13 @@ var init_wallpaperType = __esm({
 // dist/core/exec.js
 import { execFile as execFile2 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
+function openFolderCommand(target2, platform = process.platform) {
+  if (platform === "win32")
+    return ["explorer", [target2]];
+  if (platform === "darwin")
+    return ["open", [target2]];
+  return ["xdg-open", [target2]];
+}
 var execRaw, execFileP;
 var init_exec = __esm({
   "dist/core/exec.js"() {
@@ -115555,7 +115583,7 @@ async function checkWallpaperEngine() {
 }
 async function checkFfmpeg() {
   const override = process.env.ZCODE_BEAUTIFY_FFMPEG;
-  const candidates = override ? [override, ...await whereExecutable("ffmpeg")] : await whereExecutable("ffmpeg");
+  const candidates = override ? [override, ...await ffmpegCandidates()] : await ffmpegCandidates();
   for (const candidate of candidates) {
     const exe = isFile(candidate) ? candidate : void 0;
     if (!exe)
@@ -115572,9 +115600,16 @@ async function checkFfmpeg() {
     }
     return { ok: true, path: exe, detail: `ffmpeg ${version.raw}` };
   }
-  return { ok: false, detail: "ffmpeg not found on PATH" + (override ? ` (env override ${override} not usable)` : "") };
+  const extra = process.platform === "darwin" ? " or the Homebrew prefixes" : "";
+  return { ok: false, detail: "ffmpeg not found on PATH" + extra + (override ? ` (env override ${override} not usable)` : "") };
 }
-function getInstallGuide(missing) {
+function ffmpegSearchDirs(pathValue, platform = process.platform) {
+  const dirs = (pathValue ?? "").split(platform === "win32" ? ";" : ":").map((dir) => dir.trim()).filter(Boolean);
+  if (platform === "darwin")
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  return [...new Set(dirs)];
+}
+function getInstallGuide(missing, platform = process.platform) {
   const sections = [];
   if (missing.includes("we")) {
     sections.push([
@@ -115590,13 +115625,25 @@ function getInstallGuide(missing) {
     sections.push([
       "## ffmpeg \u672A\u68C0\u6D4B\u5230\uFF08\u9700\u8981 5.0 \u6216\u66F4\u9AD8\u7248\u672C\uFF09",
       "",
-      "\u4EFB\u9009\u4E00\u79CD\u65B9\u5F0F\u5B89\u88C5\uFF1A",
-      "",
-      "- winget\uFF1A`winget install Gyan.FFmpeg`\uFF08\u63A8\u8350\uFF0C\u81EA\u52A8\u52A0\u5165 PATH\uFF09",
-      "- \u624B\u52A8\uFF1A\u4ECE https://www.gyan.dev/ffmpeg/builds/ \u4E0B\u8F7D essentials \u7248\uFF0C",
-      "  \u89E3\u538B\u540E\u628A bin \u76EE\u5F55\u52A0\u5165 PATH\uFF0C\u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg.exe\u3002",
-      "",
-      "\u5B89\u88C5\u5B8C\u6210\u540E\u91CD\u542F\u7EC8\u7AEF\uFF08\u8BA9 PATH \u751F\u6548\uFF09\uFF0C\u518D\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ...platform === "win32" ? [
+        "\u4EFB\u9009\u4E00\u79CD\u65B9\u5F0F\u5B89\u88C5\uFF1A",
+        "",
+        "- winget\uFF1A`winget install Gyan.FFmpeg`\uFF08\u63A8\u8350\uFF0C\u81EA\u52A8\u52A0\u5165 PATH\uFF09",
+        "- \u624B\u52A8\uFF1A\u4ECE https://www.gyan.dev/ffmpeg/builds/ \u4E0B\u8F7D essentials \u7248\uFF0C",
+        "  \u89E3\u538B\u540E\u628A bin \u76EE\u5F55\u52A0\u5165 PATH\uFF0C\u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg.exe\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u91CD\u542F\u7EC8\u7AEF\uFF08\u8BA9 PATH \u751F\u6548\uFF09\uFF0C\u518D\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ] : platform === "darwin" ? [
+        "- `brew install ffmpeg`\uFF08Homebrew \u9ED8\u8BA4\u88C5\u5230 /opt/homebrew/bin \u6216 /usr/local/bin\uFF0C\u63D2\u4EF6\u4F1A\u81EA\u52A8\u5230\u8FD9\u4E24\u4E2A\u76EE\u5F55\u67E5\u627E\uFF09",
+        "- \u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg \u53EF\u6267\u884C\u6587\u4EF6\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ] : [
+        "- \u7528\u53D1\u884C\u7248\u7684\u5305\u7BA1\u7406\u5668\u5B89\u88C5\uFF08\u5982 `sudo apt install ffmpeg`\uFF09\uFF0C\u5E76\u786E\u4FDD ffmpeg \u5728 PATH \u91CC",
+        "- \u6216\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ZCODE_BEAUTIFY_FFMPEG \u6307\u5411 ffmpeg \u53EF\u6267\u884C\u6587\u4EF6\u3002",
+        "",
+        "\u5B89\u88C5\u5B8C\u6210\u540E\u70B9\u51FB\u300C\u5DF2\u5B89\u88C5\uFF0C\u91CD\u8BD5\u300D\u3002"
+      ]
     ].join("\n"));
   }
   return sections.join("\n\n");
@@ -115688,6 +115735,11 @@ function driveRoots() {
   }
   driveRootsCache = roots;
   return roots;
+}
+async function ffmpegCandidates() {
+  if (process.platform === "win32")
+    return whereExecutable("ffmpeg");
+  return ffmpegSearchDirs(process.env.PATH).map((dir) => path5.join(dir, "ffmpeg"));
 }
 async function whereExecutable(name) {
   try {
@@ -116379,7 +116431,7 @@ function findVideoInDir(dir) {
     } catch {
       continue;
     }
-    const hit = entries.find((e2) => /\.(mp4|webm)$/i.test(e2));
+    const hit = entries.find((e2) => hasVideoExtension(e2));
     if (hit)
       return path9.join(base, hit);
   }
@@ -116415,7 +116467,7 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     if (type === "video" && fs9.statSync(pkgPath).isDirectory()) {
       const videoFile = findVideoInDir(pkgPath);
       if (!videoFile)
-        throw new SceneImportError(`No .mp4/.webm inside video wallpaper directory: ${pkgPath}`);
+        throw new SceneImportError(`No .mp4/.webm/.mov/.m4v inside video wallpaper directory: ${pkgPath}`);
       pkgPath = videoFile;
     } else if (type !== "video") {
       pkgPath = resolveSceneInput(pkgPath);
@@ -117142,7 +117194,8 @@ function findAppAsar(app = target()) {
     return path12.resolve(override);
   const exe = findExecutable(app);
   if (!exe) {
-    throw new Error(`${app.appName} executable not found; set ${app.exeEnvVars[0]} (or install the client) and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
+    const hint = process.platform === "darwin" ? `set ${app.macExeEnvVar} to ${app.appName}.app` : `set ${app.exeEnvVars[0]} (or install the client)`;
+    throw new Error(`${app.appName} executable not found; ${hint} and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
   }
   const exeDir = path12.dirname(exe);
   if (process.platform === "darwin" && app.id === "zcode") {
@@ -118800,9 +118853,9 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '      <div class="zb-block-title zb-card-title"><span>\u58C1\u7EB8\u5E93 \xB7 \u52A8\u6001</span><button type="button" class="zb-fold" aria-label="\u52A8\u6001\u58C1\u7EB8\u5E93"><span class="zb-fold-txt">\u25BE</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
-    '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="\u6253\u5F00\u6587\u4EF6\u9009\u62E9\u5668(\u53EF\u591A\u9009):\u9009 .pkg(\u573A\u666F)\u6216 .mp4(\u89C6\u9891),\u9009\u5B8C\u81EA\u52A8\u6392\u961F\u5BFC\u5165">\u{1F4C1}</button>' +
+    '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="\u6253\u5F00\u6587\u4EF6\u9009\u62E9\u5668(\u53EF\u591A\u9009):\u9009 .pkg(\u573A\u666F)\u6216 .mp4/.mov(\u89C6\u9891),\u9009\u5B8C\u81EA\u52A8\u6392\u961F\u5BFC\u5165">\u{1F4C1}</button>' +
     '        <button class="zb-btn zb-icon-btn" id="zb-we-lib" title="\u6D4F\u89C8\u672C\u673A Wallpaper Engine \u58C1\u7EB8\u5E93(\u521B\u610F\u5DE5\u574A/\u81EA\u5EFA\u9879\u76EE),\u70B9\u51FB\u5373\u53EF\u5BFC\u5165">\u{1F9E9}</button>' +
-    '        <input type="text" id="zb-scene-path" placeholder="\u7C98\u8D34 .pkg/.mp4/\u76EE\u5F55\u8DEF\u5F84,\u56DE\u8F66\u5BFC\u5165" spellcheck="false">' +
+    '        <input type="text" id="zb-scene-path" placeholder="\u7C98\u8D34 .pkg/.mp4/.mov/\u76EE\u5F55\u8DEF\u5F84,\u56DE\u8F66\u5BFC\u5165" spellcheck="false">' +
     '        <button class="zb-btn" id="zb-import" title="\u6E32\u67D3\u5E76\u5F55\u5236\u573A\u666F\u58C1\u7EB8,\u751F\u6210\u65E0\u7F1D\u5FAA\u73AF\u52A8\u6001\u80CC\u666F">\u5BFC\u5165</button>' +
     '      </div>' +
     '      <div id="zb-progress" hidden><div id="zb-progress-bar"></div><span>\u2026</span></div>' +
@@ -125230,7 +125283,9 @@ async function startServe(opts) {
         const body = JSON.parse(await readBody(req));
         const target2 = body?.target === "scenes" ? scenesCacheRoot() : body?.target === "thumbs" ? thumbDir() : dataDir();
         fs16.mkdirSync(target2, { recursive: true });
-        spawn5("explorer", [target2], { detached: true, stdio: "ignore" }).unref();
+        const opener = spawn5(...openFolderCommand(target2), { detached: true, stdio: "ignore" });
+        opener.on("error", () => void 0);
+        opener.unref();
         sendJson(res, 200, { ok: true, path: target2 });
         return;
       }
@@ -125789,8 +125844,8 @@ Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Title = '\u9009\u62E9\u52A8\u6001\u58C1\u7EB8 (\u53EF\u591A\u9009:\u573A\u666F .pkg / \u89C6\u9891 .mp4,\u6216\u58C1\u7EB8\u76EE\u5F55\u5185\u4EFB\u610F\u6587\u4EF6)'
-$d.Filter = '\u52A8\u6001\u58C1\u7EB8 (*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm)|*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm|\u6240\u6709\u6587\u4EF6 (*.*)|*.*'
+$d.Title = '\u9009\u62E9\u52A8\u6001\u58C1\u7EB8 (\u53EF\u591A\u9009:\u573A\u666F .pkg / \u89C6\u9891 .mp4 .mov .m4v,\u6216\u58C1\u7EB8\u76EE\u5F55\u5185\u4EFB\u610F\u6587\u4EF6)'
+$d.Filter = '\u52A8\u6001\u58C1\u7EB8 (*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm;*.mov;*.m4v)|*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.webm;*.mov;*.m4v|\u6240\u6709\u6587\u4EF6 (*.*)|*.*'
 $d.Multiselect = $true
 if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }`;
   try {

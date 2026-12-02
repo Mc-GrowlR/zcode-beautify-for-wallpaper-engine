@@ -167,6 +167,9 @@ function spawnServe(env: Record<string, string>, cwd: string): ServeProc {
       cwd,
       env: { ...process.env, BEAUTIFY_TARGET: "zcode", ZCODE_BEAUTIFY_SKIP_LAUNCHERS: "1", ...env },
       stdio: ["ignore", "pipe", "pipe"],
+      // tsx re-spawns the real serve as a grandchild: on POSIX only its process
+      // group reaches it from here (taskkill /T does that job on Windows).
+      detached: process.platform !== "win32",
     }
   );
   let log = "";
@@ -202,7 +205,17 @@ async function waitHealth(proc: ServeProc, base: string, ms = 30_000): Promise<b
 }
 
 function killTree(child: ReturnType<typeof spawn>): void {
-  try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      return;
+    }
+    try {
+      process.kill(-child.pid!, "SIGKILL"); // the whole group of a detached spawn
+    } catch {
+      process.kill(child.pid!, "SIGKILL"); // plain spawn: the child alone
+    }
+  } catch { /* already gone */ }
 }
 
 // --- part B: host disable stops the detached daemon ---------------------------
@@ -527,7 +540,13 @@ function killTree(child: ReturnType<typeof spawn>): void {
     );
 
     if (typeof recovered?.pid === "number") {
-      try { execFileSync("taskkill", ["/PID", String(recovered.pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* gone */ }
+      try {
+        if (process.platform === "win32") {
+          execFileSync("taskkill", ["/PID", String(recovered.pid), "/T", "/F"], { stdio: "ignore" });
+        } else {
+          process.kill(recovered.pid, "SIGKILL"); // the detached daemon is one process, no tree
+        }
+      } catch { /* gone */ }
     }
     killTree(child);
     await sleep(300);

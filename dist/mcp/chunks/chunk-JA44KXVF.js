@@ -115,6 +115,7 @@ var ZCODE = {
   appName: "ZCode",
   exeName: "ZCode.exe",
   exeEnvVars: ["ZCODE_WINDOWS_APP_INSTALL_DIR"],
+  macExeEnvVar: "ZCODE_APP_PATH",
   tokens: "color",
   dataDirEnvVars: ["ZCODE_BEAUTIFY_DATA_DIR"],
   cdpPort: 9222,
@@ -147,6 +148,7 @@ var WORKBUDDY = {
   appName: "WorkBuddy",
   exeName: "WorkBuddy.exe",
   exeEnvVars: ["WORKBUDDY_EXE_PATH", "WORKBUDDY_WINDOWS_APP_INSTALL_DIR", "WORKBUDDY_APP_INSTALL_DIR"],
+  macExeEnvVar: "WORKBUDDY_APP_PATH",
   tokens: "wb",
   dataDirEnvVars: ["WORKBUDDY_BEAUTIFY_DATA_DIR"],
   cdpPort: 9333,
@@ -183,14 +185,22 @@ function isTargetId(v) {
 function fallbackCdpPorts(app = target()) {
   return app.id === "zcode" ? [9229] : [];
 }
-function executableCandidates(app = target()) {
-  if (process.platform === "win32") {
+function executableCandidates(app = target(), platform = process.platform) {
+  if (platform === "win32") {
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
-  if (process.platform === "darwin") {
-    return app.id === "workbuddy" ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"] : ["/Applications/ZCode.app/Contents/MacOS/ZCode"];
-  }
+  if (platform === "darwin")
+    return macCandidates(app);
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
+}
+function macCandidates(app) {
+  const executable = (bundle) => path.join(bundle, "Contents", "MacOS", app.appName);
+  const override = process.env[app.macExeEnvVar];
+  return [
+    ...override ? [override.toLowerCase().endsWith(".app") ? executable(override) : override] : [],
+    executable(`/Applications/${app.appName}.app`),
+    executable(path.join(os.homedir(), "Applications", `${app.appName}.app`))
+  ];
 }
 function findExecutable(app = target()) {
   return executableCandidates(app).find((p) => {

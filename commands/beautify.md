@@ -26,7 +26,8 @@ The user wants to beautify their desktop client — **ZCode** by default, or
    处理中. Prefer the dedicated `import_scene_wallpaper` MCP tool when the user
    explicitly asks to import a scene. Requirements: Wallpaper Engine and
    ffmpeg 5+ installed locally; if the tool reports missing dependencies, show
-   the user the install steps (Steam app 431960 / `winget install Gyan.FFmpeg`)
+   the user the install steps (Steam app 431960; ffmpeg via `winget install
+   Gyan.FFmpeg` on Windows or `brew install ffmpeg` on macOS)
    and retry after they confirm. The rendered loop is cached — re-imports of
    the same wallpaper return instantly.
 5. **Motion requires serve.** The animated loop streams from the local serve

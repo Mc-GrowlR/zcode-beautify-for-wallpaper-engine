@@ -184,6 +184,19 @@ export async function isAppProcessRunning(t: AppTarget = target()): Promise<bool
 /** @deprecated kept for callers written against the ZCode-only API. */
 export const isZcodeProcessRunning = isAppProcessRunning;
 
+/**
+ * Environment for a freshly spawned target app. ELECTRON_RUN_AS_NODE is
+ * dropped: when this CLI itself runs as the Node runtime bundled with an
+ * Electron app (a plugin host starts it that way), the inherited flag makes
+ * the launched client come up as a plain Node process — no window, no CDP
+ * port. Exported for tests.
+ */
+export function appSpawnEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out = { ...env };
+  delete out.ELECTRON_RUN_AS_NODE;
+  return out;
+}
+
 export interface LaunchResult {
   started: boolean;
   reason?: string;
@@ -208,10 +221,12 @@ export async function launchApp(port: number, t: AppTarget = target()): Promise<
 
   const exe = findAppExecutable(t);
   if (!exe) {
+    // macOS takes a .app bundle (or the executable inside it), not an install dir.
+    const hint = process.platform === "darwin"
+      ? `set ${t.macExeEnvVar} to ${t.appName}.app`
+      : `set ${t.exeEnvVars[0]} (or the install dir)`;
     const manual = executableCandidates(t).slice(0, 3).join(", ");
-    throw new Error(
-      `${t.appName} executable not found; set ${t.exeEnvVars[0]} (or the install dir) and retry. Looked in: ${manual}`
-    );
+    throw new Error(`${t.appName} executable not found; ${hint} and retry. Looked in: ${manual}`);
   }
 
   if (await isAppProcessRunning(t)) {
@@ -224,6 +239,7 @@ export async function launchApp(port: number, t: AppTarget = target()): Promise<
     detached: true,
     stdio: "ignore",
     windowsHide: true,
+    env: appSpawnEnv(),
   });
   child.unref();
 

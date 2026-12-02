@@ -5,11 +5,11 @@ import {
   ensureExperimentalGate,
   loadConfig,
   saveConfig
-} from "./chunk-KYR7BTUZ.js";
+} from "./chunk-HYEAXDTU.js";
 import {
   fallbackCdpPorts,
   target
-} from "./chunk-XDXOEJP4.js";
+} from "./chunk-JA44KXVF.js";
 
 // dist/core/experimental.js
 import { spawn } from "node:child_process";
@@ -48,7 +48,7 @@ async function enableExperimental() {
   saveConfig(cfg);
   const port = cfg.port ?? target().cdpPort;
   const apiPort = cfg.apiPort ?? target().apiPort;
-  const { repairLaunchers } = await import("./launchers-OIH7656T.js");
+  const { repairLaunchers } = await import("./launchers-RARESG7P.js");
   const launchers = await repairLaunchers({ port });
   return { enabled: true, port, apiPort, launchers };
 }
@@ -71,7 +71,7 @@ async function teardownLive() {
   } catch {
   }
   try {
-    const { resetZCode } = await import("./inject-PCHLI2RY.js");
+    const { resetZCode } = await import("./inject-KFN77EJG.js");
     for (const candidate of [port, ...fallbackCdpPorts()]) {
       try {
         const windows = await resetZCode(candidate, { disable: true });
@@ -94,7 +94,7 @@ function markExperimentalDisabled() {
   return { port, apiPort };
 }
 async function cleanupLaunchEntries(port) {
-  const { repairLaunchers } = await import("./launchers-OIH7656T.js");
+  const { repairLaunchers } = await import("./launchers-RARESG7P.js");
   return repairLaunchers({ port, action: "remove" });
 }
 async function disableExperimental(opts = {}) {

@@ -751,9 +751,9 @@ export function buildPanelScript(
     '      <div class="zb-block-title zb-card-title"><span>壁纸库 · 动态</span><button type="button" class="zb-fold" aria-label="动态壁纸库"><span class="zb-fold-txt">▾</span></button></div>' +
     '      <div class="zb-card"><div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-import-row">' +
-    '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="打开文件选择器(可多选):选 .pkg(场景)或 .mp4(视频),选完自动排队导入">📁</button>' +
+    '        <button class="zb-btn zb-icon-btn" id="zb-pick" title="打开文件选择器(可多选):选 .pkg(场景)或 .mp4/.mov(视频),选完自动排队导入">📁</button>' +
     '        <button class="zb-btn zb-icon-btn" id="zb-we-lib" title="浏览本机 Wallpaper Engine 壁纸库(创意工坊/自建项目),点击即可导入">🧩</button>' +
-    '        <input type="text" id="zb-scene-path" placeholder="粘贴 .pkg/.mp4/目录路径,回车导入" spellcheck="false">' +
+    '        <input type="text" id="zb-scene-path" placeholder="粘贴 .pkg/.mp4/.mov/目录路径,回车导入" spellcheck="false">' +
     '        <button class="zb-btn" id="zb-import" title="渲染并录制场景壁纸,生成无缝循环动态背景">导入</button>' +
     '      </div>' +
     '      <div id="zb-progress" hidden><div id="zb-progress-bar"></div><span>…</span></div>' +

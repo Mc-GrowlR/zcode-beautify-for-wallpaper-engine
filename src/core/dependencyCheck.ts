@@ -3,8 +3,8 @@
  * Wallpaper Engine (renderer executable) and ffmpeg (>= 5.0, for ddagrab).
  *
  * Detection never throws — a missing tool yields { ok: false } plus an
- * install guide string for the UI. Windows only; on other platforms both
- * checks simply report not-ok.
+ * install guide string for the UI. Wallpaper Engine is Windows-only; ffmpeg
+ * is looked up on every platform (a plain video wallpaper needs nothing else).
  *
  * Verified on a live machine (see docs/spike-notes.md): Steam may live on a
  * non-default drive (D:\SteamLibrary) and the registry may not expose
@@ -62,12 +62,12 @@ export async function checkWallpaperEngine(): Promise<DependencyStatus> {
 }
 
 /**
- * Locates ffmpeg on PATH (or via the ZCODE_BEAUTIFY_FFMPEG env override) and
- * verifies the version supports ddagrab (>= 5.0).
+ * Locates ffmpeg (see ffmpegCandidates, or the ZCODE_BEAUTIFY_FFMPEG env
+ * override) and verifies the version supports ddagrab (>= 5.0).
  */
 export async function checkFfmpeg(): Promise<DependencyStatus> {
   const override = process.env.ZCODE_BEAUTIFY_FFMPEG;
-  const candidates = override ? [override, ...(await whereExecutable("ffmpeg"))] : await whereExecutable("ffmpeg");
+  const candidates = override ? [override, ...(await ffmpegCandidates())] : await ffmpegCandidates();
 
   for (const candidate of candidates) {
     const exe = isFile(candidate) ? candidate : undefined;
@@ -84,14 +84,30 @@ export async function checkFfmpeg(): Promise<DependencyStatus> {
     return { ok: true, path: exe, detail: `ffmpeg ${version.raw}` };
   }
 
-  return { ok: false, detail: "ffmpeg not found on PATH" + (override ? ` (env override ${override} not usable)` : "") };
+  const extra = process.platform === "darwin" ? " or the Homebrew prefixes" : "";
+  return { ok: false, detail: "ffmpeg not found on PATH" + extra + (override ? ` (env override ${override} not usable)` : "") };
+}
+
+/**
+ * Directories searched for ffmpeg off Windows: every PATH entry, then on
+ * macOS the Homebrew prefixes — an app launched from the Dock (and every
+ * child it spawns) inherits launchd's PATH, which does not include them.
+ * Exported for tests.
+ */
+export function ffmpegSearchDirs(pathValue: string | undefined, platform: NodeJS.Platform = process.platform): string[] {
+  const dirs = (pathValue ?? "")
+    .split(platform === "win32" ? ";" : ":")
+    .map((dir) => dir.trim())
+    .filter(Boolean);
+  if (platform === "darwin") dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  return [...new Set(dirs)];
 }
 
 /**
  * Install guidance for the settings panel / CLI. Returns one readable block
  * covering every missing dependency; empty when nothing is missing.
  */
-export function getInstallGuide(missing: Array<"we" | "ffmpeg">): string {
+export function getInstallGuide(missing: Array<"we" | "ffmpeg">, platform: NodeJS.Platform = process.platform): string {
   const sections: string[] = [];
   if (missing.includes("we")) {
     sections.push(
@@ -110,13 +126,29 @@ export function getInstallGuide(missing: Array<"we" | "ffmpeg">): string {
       [
         "## ffmpeg 未检测到（需要 5.0 或更高版本）",
         "",
-        "任选一种方式安装：",
-        "",
-        "- winget：`winget install Gyan.FFmpeg`（推荐，自动加入 PATH）",
-        "- 手动：从 https://www.gyan.dev/ffmpeg/builds/ 下载 essentials 版，",
-        "  解压后把 bin 目录加入 PATH，或设置环境变量 ZCODE_BEAUTIFY_FFMPEG 指向 ffmpeg.exe。",
-        "",
-        "安装完成后重启终端（让 PATH 生效），再点击「已安装，重试」。",
+        ...(platform === "win32"
+          ? [
+              "任选一种方式安装：",
+              "",
+              "- winget：`winget install Gyan.FFmpeg`（推荐，自动加入 PATH）",
+              "- 手动：从 https://www.gyan.dev/ffmpeg/builds/ 下载 essentials 版，",
+              "  解压后把 bin 目录加入 PATH，或设置环境变量 ZCODE_BEAUTIFY_FFMPEG 指向 ffmpeg.exe。",
+              "",
+              "安装完成后重启终端（让 PATH 生效），再点击「已安装，重试」。",
+            ]
+          : platform === "darwin"
+            ? [
+                "- `brew install ffmpeg`（Homebrew 默认装到 /opt/homebrew/bin 或 /usr/local/bin，插件会自动到这两个目录查找）",
+                "- 或设置环境变量 ZCODE_BEAUTIFY_FFMPEG 指向 ffmpeg 可执行文件。",
+                "",
+                "安装完成后点击「已安装，重试」。",
+              ]
+            : [
+                "- 用发行版的包管理器安装（如 `sudo apt install ffmpeg`），并确保 ffmpeg 在 PATH 里",
+                "- 或设置环境变量 ZCODE_BEAUTIFY_FFMPEG 指向 ffmpeg 可执行文件。",
+                "",
+                "安装完成后点击「已安装，重试」。",
+              ]),
       ].join("\n"),
     );
   }
@@ -239,6 +271,12 @@ function driveRoots(): string[] {
   }
   driveRootsCache = roots;
   return roots;
+}
+
+/** ffmpeg executables to try, most specific first. `where` only exists on Windows. */
+async function ffmpegCandidates(): Promise<string[]> {
+  if (process.platform === "win32") return whereExecutable("ffmpeg");
+  return ffmpegSearchDirs(process.env.PATH).map((dir) => path.join(dir, "ffmpeg"));
 }
 
 async function whereExecutable(name: string): Promise<string[]> {
