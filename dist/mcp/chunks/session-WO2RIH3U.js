@@ -10,16 +10,16 @@ import {
   normalizeListPaging,
   normalizeTaskSpinnerLook,
   resetZCode
-} from "./chunk-D5VN42CH.js";
-import "./chunk-VNKHGGEA.js";
-import "./chunk-2A32HBUZ.js";
+} from "./chunk-73WQAFHG.js";
+import "./chunk-5BOTHPHD.js";
+import "./chunk-AJ527SBV.js";
 import {
   normalizePrism
-} from "./chunk-UT22KWFD.js";
+} from "./chunk-BKUCR74S.js";
 import {
   MissingDependencyError,
   getInstallGuide
-} from "./chunk-JMTHF2HH.js";
+} from "./chunk-OIAB3A2R.js";
 import {
   detectWallpaperType
 } from "./chunk-GGDNSB2C.js";
@@ -27,7 +27,7 @@ import {
   dataDir,
   loadConfig,
   saveConfig
-} from "./chunk-HYEAXDTU.js";
+} from "./chunk-IGWCCRZJ.js";
 import {
   target
 } from "./chunk-JA44KXVF.js";
@@ -107,7 +107,7 @@ function baseConfig(opts, stored) {
 }
 async function applySceneWallpaper(scenePath, opts = {}) {
   const abs = path.resolve(scenePath);
-  const { importScene } = await import("./scenePipeline-SOHRT6OH.js");
+  const { importScene } = await import("./scenePipeline-TBSS2H46.js");
   const scene = await importScene(abs, opts.onProgress ?? (() => void 0));
   const stored = loadConfig();
   const config = baseConfig(opts, stored);

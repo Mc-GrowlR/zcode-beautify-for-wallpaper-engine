@@ -24,6 +24,13 @@ const common = {
   },
 };
 
+// Clear stale lazy chunks BEFORE bundling. The post-build clean deliberately
+// preserves this directory (it holds the freshly emitted chunks), so without
+// this pass every historical hash stays on disk and the release zip carries
+// one full copy of each — v6.5.1 inflated from 1.9 MB to 4.4 MB on five
+// duplicate jimp chunks. tsc never writes here, so wiping it is safe.
+fs.rmSync(path.resolve("dist/mcp/chunks"), { recursive: true, force: true });
+
 await build({
   ...common,
   entryPoints: ["dist/cli.js"],

@@ -47,7 +47,6 @@ const SCRIPT = buildPanelScript(9223, "t11-token", false);
   for (const t of TABS) check(`pane #zb-tab-${t} exists`, SCRIPT.includes(`id="zb-tab-${t}"`));
   const tabButtons = SCRIPT.match(/class="zb-tab"/g)?.length ?? 0;
   check("exactly 7 nav buttons", tabButtons === 7, String(tabButtons));
-  check("pane-in animation covers all seven panes", TABS.every((t) => SCRIPT.includes(`#zb-tab-${t}.zb-pane-in`)));
   check("关于 nav pinned to the sidebar bottom", SCRIPT.includes('#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }'));
 
   // Version module is the panel/health source of truth — must match package.json.
@@ -60,7 +59,7 @@ const SCRIPT = buildPanelScript(9223, "t11-token", false);
   // Window shell + sidebar chrome.
   for (const id of [
     "zb-panel", "zb-head", "zb-close", "zb-mid", "zb-side", "zb-brand",
-    "zb-search", "zb-nav-search", "zb-tabs", "zb-body", "zb-status",
+    "zb-search", "zb-nav-search", "zb-tabs", "zb-view", "zb-body", "zb-page", "zb-status",
     "zb-fab", "zb-hover-preview", "zb-offline", "zb-retry",
   ]) {
     check(`shell id #${id} in HTML`, SCRIPT.includes(`id="${id}"`));
@@ -102,11 +101,17 @@ const SCRIPT = buildPanelScript(9223, "t11-token", false);
     ".zb-tab[data-active=\"1\"]::before", ".zb-block-title {", ".zb-card {",
     ".zb-set {", ".zb-set-main {", ".zb-sw input[type=checkbox]", ".zb-slide input[type=range]",
     ".zb-collapsed .zb-collapse-wrap", "#zb-status { flex: none",
+    "#zb-subnav {", ".zb-subnav-item {", '.zb-subnav-item[data-active="1"]',
   ]) {
     check(`css has ${sel}`, SCRIPT.includes(sel));
   }
+  check("directory expand preference control ships", SCRIPT.includes('id="zb-subnav-expand"'));
   check("panel is a column window with FIXED height (pages never resize it)",
     SCRIPT.includes("flex-direction: column") && SCRIPT.includes("width: min(680px") && SCRIPT.includes("height: min(620px") && !SCRIPT.includes("max-height: min(620px"));
+  // A percentage inside min() is invisible to the flex container's intrinsic
+  // width, which let the dropdown's row overflow (自定义… clipped at the edge).
+  check("dropdown min-width stays a concrete length",
+    SCRIPT.includes("min-width: var(--zb-dd-width, 96px)") && !SCRIPT.includes("min-width: min(var(--zb-dd-width, 96px), 100%)"));
   // Panel skin switch: a second stylesheet carries the pre-restyle classic
   // look; the 通用 page owns the picker. Both must survive into the injected
   // script (the classic CSS travels as a JSON string).
@@ -351,9 +356,137 @@ check("look pane visible, others hidden",
   !$id("zb-tab-look").hidden && $id("zb-tab-main").hidden && $id("zb-tab-chat").hidden && $id("zb-tab-sched").hidden && $id("zb-tab-settings").hidden && $id("zb-tab-about").hidden);
 check("active nav highlight follows", tabButton("外观").getAttribute("data-active") === "1");
 check("page heading follows the active category", $id("zb-page-title").textContent === "外观");
+check("category heading and pane share a content wrapper",
+  $id("zb-tab-look").parentElement === $id("zb-page") &&
+  $id("zb-page-title").closest(".zb-page") === $id("zb-page"));
 check("the selected category is exposed to assistive tech",
   tabButton("外观").getAttribute("aria-current") === "page" && !tabButton("壁纸").hasAttribute("aria-current"));
 check("tab choice persisted", w.localStorage.getItem("zcode-beautify:tab") === "look");
+
+// jsdom does not provide layout or WAAPI. Drive their supported path explicitly
+// to check that stale callbacks and repeated selections cannot leave a pane open.
+{
+  const body = $id("zb-body");
+  const prototype = dom.window.Element.prototype;
+  const motions: { target: Element; onfinish: (() => void) | null; canceled: boolean }[] = [];
+  Object.defineProperty(body, "clientHeight", { configurable: true, value: 480 });
+  Object.defineProperty(prototype, "animate", {
+    configurable: true,
+    value: function (this: Element) {
+      const animation = {
+        target: this,
+        onfinish: null,
+        canceled: false,
+        cancel() { this.canceled = true; },
+      };
+      motions.push(animation);
+      return animation;
+    },
+  });
+  tabButton("聊天").click();
+  const firstExit = motions.find((motion) => motion.target.classList.contains("zb-page-out"))!;
+  check("a category switch keeps the old pane visible and noninteractive while fading",
+    firstExit.target.hasAttribute("inert") && firstExit.target.getAttribute("aria-hidden") === "true" &&
+    firstExit.target.contains($id("zb-tab-look")) && !$id("zb-tab-look").hidden);
+  check("the new category becomes live immediately",
+    !$id("zb-tab-chat").hidden && $id("zb-page-title").textContent === "聊天" &&
+    motions.some((motion) => motion.target === $id("zb-page")));
+  const count = motions.length;
+  tabButton("聊天").click();
+  check("choosing the current category leaves the existing animation alone", motions.length === count);
+  tabButton("通用").click();
+  check("switching quickly cleans up the previous transition",
+    firstExit.canceled && firstExit.onfinish === null && !firstExit.target.isConnected &&
+    $id("zb-tab-look").hidden && $id("zb-tab-look").parentElement === $id("zb-page"));
+  const currentExit = motions.find((motion) => motion.target.classList.contains("zb-page-out") && !motion.canceled)!;
+  currentExit.onfinish?.();
+  check("transition completion leaves only the latest category visible",
+    !doc.querySelector(".zb-page-out") && $id("zb-tab-chat").hidden && !$id("zb-tab-settings").hidden);
+  Reflect.deleteProperty(prototype, "animate");
+  Reflect.deleteProperty(body, "clientHeight");
+  tabButton("外观").click();
+}
+
+// secondary directory (二级目录): derived from the active page's group titles.
+{
+  tabButton("通用").click();
+  await sleep(70);
+  const sub = doc.getElementById("zb-subnav") as HTMLElement;
+  const labels = () => Array.from(sub.querySelectorAll<HTMLElement>(".zb-subnav-item")).map((b) => b.textContent || "");
+  check("directory mounts directly under the active category",
+    !!sub && !sub.hidden && sub.previousElementSibling === tabButton("通用"));
+  check("directory lists visible group titles in page order",
+    JSON.stringify(labels()) === JSON.stringify(["面板外观", "配置", "设置按钮", "实验性 CDP 注入"]), labels().join("|"));
+
+  tabButton("聊天").click();
+  await sleep(70);
+  check("switching category moves the directory under the new category",
+    !sub.hidden && sub.previousElementSibling === tabButton("聊天") && tabButton("通用").nextElementSibling !== sub);
+  check("chat directory mirrors its page groups", labels()[0] === "聊天区" && labels().indexOf("会话列表分页") > 0);
+
+  tabButton("通用").click();
+  await sleep(70);
+  const item = sub.querySelector('[data-zb-target="zb-card-config"]') as HTMLElement;
+  const body = $id("zb-body") as HTMLElement;
+  const side = $id("zb-side") as HTMLElement;
+  const target = $id("zb-card-config") as HTMLElement;
+  const rect = (top: number, height: number) =>
+    ({ top, bottom: top + height, left: 0, right: 500, width: 500, height, x: 0, y: top, toJSON() { return {}; } }) as DOMRect;
+  const oldBodyRect = body.getBoundingClientRect;
+  const oldTargetRect = target.getBoundingClientRect;
+  body.getBoundingClientRect = () => rect(100, 600);
+  target.getBoundingClientRect = () => rect(520, 80);
+  body.scrollTop = 40;
+  side.scrollTop = 17;
+  item.click();
+  check("directory click scrolls only the content pane", body.scrollTop === 460, String(body.scrollTop));
+  check("directory click leaves the sidebar scroll alone", side.scrollTop === 17, String(side.scrollTop));
+  check("clicked directory item is the only highlighted one",
+    item.getAttribute("data-active") === "1" && sub.querySelectorAll('.zb-subnav-item[data-active="1"]').length === 1);
+  body.getBoundingClientRect = oldBodyRect;
+  target.getBoundingClientRect = oldTargetRect;
+  side.scrollTop = 0;
+
+  const title = target.querySelector(".zb-block-title") as HTMLElement;
+  title.textContent = "配置改名";
+  await sleep(160);
+  check("directory updates a renamed group without replacing its button",
+    labels().includes("配置改名") && !labels().includes("配置") &&
+    sub.querySelector('[data-zb-target="zb-card-config"]') === item);
+  target.hidden = true;
+  await sleep(160);
+  check("directory drops a hidden group", !labels().includes("配置改名"));
+  target.hidden = false;
+  title.textContent = "配置";
+  await sleep(160);
+  check("directory returns when the group is shown again", labels().includes("配置"));
+
+  tabButton("外观").click();
+  await sleep(60);
+}
+
+// 二级目录展开开关 (通用 → 面板外观): persisted panel-local preference.
+{
+  tabButton("通用").click();
+  await sleep(60);
+  const sub = doc.getElementById("zb-subnav") as HTMLElement;
+  const toggle = input("zb-subnav-expand");
+  check("directory expansion defaults on", toggle.checked && !sub.hidden);
+  toggle.checked = false;
+  fire(toggle, "change");
+  check("turning the preference off hides the directory", sub.hidden);
+  check("collapsed preference persisted", w.localStorage.getItem("zcode-beautify:subnav-expand") === "0");
+  tabButton("聊天").click();
+  await sleep(60);
+  check("switching category keeps the directory collapsed", sub.hidden);
+  toggle.checked = true;
+  fire(toggle, "change");
+  check("turning it on expands the current category again",
+    !sub.hidden && sub.previousElementSibling === tabButton("聊天"));
+  check("expanded preference persisted", w.localStorage.getItem("zcode-beautify:subnav-expand") === "1");
+  tabButton("外观").click();
+  await sleep(60);
+}
 
 // custom <select> dropdowns: only panel-internal scrolls may close the list.
 // Regression: the enhancer closed on EVERY document scroll, so the chat

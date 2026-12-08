@@ -1,15 +1,15 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   spawnServeDetached
-} from "./chunks/chunk-VRIGW4FY.js";
+} from "./chunks/chunk-ROBMJ7LH.js";
 import {
   normalizeBubbleLook
-} from "./chunks/chunk-VNKHGGEA.js";
+} from "./chunks/chunk-5BOTHPHD.js";
 import {
   BUBBLE_SELECTOR_PREVIEW,
   PRISM_PRESETS,
   bubbleRecipes
-} from "./chunks/chunk-UT22KWFD.js";
+} from "./chunks/chunk-BKUCR74S.js";
 import {
   detectWallpaperType
 } from "./chunks/chunk-GGDNSB2C.js";
@@ -19,7 +19,7 @@ import {
   ensureExperimentalGate,
   experimentalEnabled,
   loadConfig
-} from "./chunks/chunk-HYEAXDTU.js";
+} from "./chunks/chunk-IGWCCRZJ.js";
 import {
   target
 } from "./chunks/chunk-JA44KXVF.js";
@@ -37093,7 +37093,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-6NI3C5LS.js");
+var loadSession = () => import("./chunks/session-WO2RIH3U.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37156,7 +37156,7 @@ function bootstrapServe() {
     }
     const apiPort = cfg.apiPort ?? target().apiPort;
     spawnServeDetached(apiPort, cliJs);
-    import("./chunks/overlay-ITRUF3ZF.js").then((m) => m.autoHealOverlay()).catch(() => {
+    import("./chunks/overlay-2W6PKX4W.js").then((m) => m.autoHealOverlay()).catch(() => {
     });
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1e3) })}`);
@@ -37574,7 +37574,7 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-VCAC6Y5F.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-7IVODRHA.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
@@ -37604,7 +37604,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-VCAC6Y5F.js");
+    const { disableExperimental } = await import("./chunks/experimental-7IVODRHA.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {

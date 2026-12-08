@@ -6,7 +6,7 @@ import {
   bubbleRecipes,
   buildPrismEngineScript,
   rewriteCustomBubbleCss
-} from "./chunk-UT22KWFD.js";
+} from "./chunk-BKUCR74S.js";
 import {
   TARGETS,
   target
@@ -230,6 +230,123 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var GOAL_API = ${JSON.stringify(payload.goalApi ?? "")};
   var PREV_GOAL_API = window.__zcodeBeautify.goalApi || '';
   window.__zcodeBeautify.goalApi = GOAL_API;
+
+  // --- wallpaper video playback lifecycle (single source of truth) ----------
+  // Runs BEFORE every fast path so a new build's controller lands even when
+  // the push itself is a no-op. Rules: play only while the wallpaper video
+  // exists (the wallpaper is enabled) AND the renderer is actually visible.
+  // Focus loss alone is NOT invisibility \u2014 a wallpaper window sitting next to
+  // the editor keeps playing; only visibilitychange (minimize/hide) pauses the
+  // decoder, and focus/pageshow merely re-sync the current instance.
+  // PLAY_VER stamps this controller: a serve restart that ships fixed
+  // lifecycle code re-installs over the previous generation's listeners;
+  // identical stamps keep them instead of stacking duplicates.
+  var PLAY_VER = '2';
+  var zbVideoEl = function() {
+    var v = document.getElementById(MARKER + '-video');
+    return v && !v.dataset.zbRetired ? v : null;
+  };
+  var zbVisible = function() {
+    return !document.hidden;
+  };
+  var zbStopWatchdog = function() {
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.watchdog) { clearInterval(S.watchdog); S.watchdog = null; }
+    S.lastClock = -1;
+    S.stallCount = 0;
+  };
+  var zbStartWatchdog = function() {
+    var S = window.__zcodeBeautify;
+    if (!S || S.watchdog) return;
+    S.watchdog = setInterval(function() {
+      var T = window.__zcodeBeautify;
+      if (!T) return;
+      var v = zbVideoEl();
+      // Hidden/minimized (or no live element): the watchdog has nothing to do
+      // \u2014 stop the timer instead of waking every 2s for a decoder that is
+      // deliberately parked.
+      if (!v || !zbVisible()) { zbStopWatchdog(); return; }
+      if (v.ended || v.paused) {
+        T.stallCount = 0;
+        v.play().catch(function() {});
+      } else if (v.readyState >= 2 && T.lastClock === v.currentTime) {
+        // Nominally playing but the media clock is frozen.
+        T.stallCount++;
+        if (T.stallCount >= 2) {
+          var now = Date.now();
+          // load() re-fetches the media and rebuilds the decoder. Retrying it
+          // every 4s while the clock never moves turned one suspension into a
+          // permanent decode/network tax; one attempt per 30s is enough.
+          if (!T.lastLoadAt || now - T.lastLoadAt > 30000) {
+            T.lastLoadAt = now;
+            try { v.load(); } catch (e) {}
+            v.play().catch(function() {});
+          }
+          T.stallCount = 0;
+        }
+      } else {
+        T.stallCount = 0;
+      }
+      T.lastClock = v.currentTime;
+    }, 2000);
+  };
+  var zbSyncPlayback = function() {
+    var v = zbVideoEl();
+    if (!v) { zbStopWatchdog(); return; }
+    if (!zbVisible()) {
+      try { v.pause(); } catch (e) {}
+      zbStopWatchdog();
+      return;
+    }
+    if (v.paused || v.ended) v.play().catch(function() {});
+    zbStartWatchdog();
+  };
+  var zbInstallLifecycle = function() {
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.playVer === PLAY_VER && S.playCleanup) return;
+    if (S.playCleanup) { try { S.playCleanup(); } catch (e) {} }
+    // A pre-PLAY_VER generation's interval lives in the same slot with the
+    // old unthrottled load() retry \u2014 kill it before arming this one.
+    zbStopWatchdog();
+    var onVisible = function() { zbSyncPlayback(); };
+    var onPageShow = function() { zbSyncPlayback(); };
+    var onFocus = function() { zbSyncPlayback(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onFocus);
+    S.playVer = PLAY_VER;
+    S.playCleanup = function() {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onFocus);
+      zbStopWatchdog();
+    };
+    zbSyncPlayback();
+  };
+  // Pending transition timers (warm-up kick, promote watchdog). Kept in one
+  // list so a switch, a teardown or a reset can retire them instead of letting
+  // a stale callback promote a wallpaper that no longer exists.
+  var zbLater = function(fn, ms) {
+    var S = window.__zcodeBeautify;
+    if (!S.transitionTimers) S.transitionTimers = [];
+    var id = setTimeout(function() {
+      var i = S.transitionTimers.indexOf(id);
+      if (i >= 0) S.transitionTimers.splice(i, 1);
+      fn();
+    }, ms);
+    S.transitionTimers.push(id);
+    return id;
+  };
+  var zbClearTimers = function() {
+    var S = window.__zcodeBeautify;
+    if (!S || !S.transitionTimers) return;
+    for (var i = 0; i < S.transitionTimers.length; i++) clearTimeout(S.transitionTimers[i]);
+    S.transitionTimers = [];
+  };
+  zbInstallLifecycle();
+
   var BUBBLE = ${JSON.stringify(JSON.stringify(payload.bubbleLook ?? { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }))};
   var SPIN = ${JSON.stringify(JSON.stringify(payload.spinnerLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
   var LOAD = ${JSON.stringify(JSON.stringify(payload.chatLoadLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
@@ -411,7 +528,9 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     if (liveVid) {
       liveVid.muted = VOL === 0;
       liveVid.volume = VOL / 100;
-      liveVid.play().catch(function() {});
+      // Visibility-aware: a volume push must not wake a parked decoder in a
+      // hidden/minimized window (the lifecycle controller owns playback).
+      zbSyncPlayback();
     }
     window.__zcodeBeautify.vol = VOL;
     if (chatChanged) {
@@ -593,7 +712,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     document.documentElement.appendChild(wp);
   }
   // A transition still in flight (rapid switches) is promoted immediately
-  // first so only one overlay ever exists.
+  // first so only one overlay ever exists. Its pending timers are retired
+  // first: promote() is called synchronously below, and a late callback must
+  // not fire against the wallpaper state this push is about to rebuild.
+  zbClearTimers();
   if (window.__zcodeBeautify.finishFade) window.__zcodeBeautify.finishFade();
 
   // Retiring a video pauses and hides it but leaves the element in the DOM:
@@ -611,21 +733,41 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     v.style.opacity = '0';
     v.style.pointerEvents = 'none';
     v.dataset.zbRetired = '1';
+    zbStopWatchdog();
   };
   if (wp) {
     var strays = wp.querySelectorAll('video');
     for (var si = 0; si < strays.length; si++) {
       var sv = strays[si];
-      if (sv.id !== MARKER + '-video' || sv.dataset.zbRetired) sv.remove();
+      if (sv.dataset.zbRetired) { sv.remove(); continue; }
+      if (sv.id !== MARKER + '-video') { retireVideo(sv); sv.remove(); }
     }
   }
 
   if (!HAS_NEW) {
-    if (wp) wp.remove();
+    // Switching to a static wallpaper / empty state: stop the decoder and
+    // clear its source explicitly (a detached <video> may keep its decoder
+    // until GC on some platforms), then drop the layer and every pending
+    // callback that could revive it.
+    zbClearTimers();
+    window.__zcodeBeautify.finishFade = null;
+    if (wp) {
+      var deadVids = wp.querySelectorAll('video');
+      for (var di = 0; di < deadVids.length; di++) retireVideo(deadVids[di]);
+      wp.remove();
+    }
+    zbStopWatchdog();
+    window.__zcodeBeautify.lastLoadAt = 0;
   } else {
     var oldVid = document.getElementById(MARKER + '-video');
+    // Same loop URL already live: an appearance-only push (blur/dim/palette)
+    // must NOT rebuild the element. Keeping it preserves the decoder session,
+    // buffered ranges and currentTime, and avoids warming a second decoder for
+    // a transition that would show the identical picture.
+    var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
+      && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
-    var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none');
+    var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;
 
     // The image transition runs on a temporary overlay div. Videos NEVER live
     // in that overlay: promote would have to reparent the <video> into the
@@ -683,31 +825,46 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
 
     var newVid = null;
     if (VIDEO_SRC) {
-      var nv = document.createElement('video');
-      // NO autoplay attribute: the element must stay parked until the
-      // transition arms (autoplay would start playback on attach and defeat
-      // the single-decoder warm-up).
-      nv.setAttribute('loop', '');
-      nv.setAttribute('playsinline', '');
-      // Born in the wallpaper layer \u2014 its final home. NOT playing yet: the
-      // warm-up only needs the FIRST frame (preload decodes it), so the old
-      // wallpaper keeps the only active decoder until the animation starts.
-      // Two parallel 1080p decodes during warm-up was a real GPU spike.
-      nv.setAttribute('preload', 'auto');
-      nv.muted = VOL === 0;
-      nv.volume = VOL / 100;
-      nv.style.cssText = vidBase + (animate ? 'opacity:0;' : '');
-      nv.setAttribute('src', VIDEO_SRC);
-      nv.load();
-      wp.appendChild(nv);
-      newVid = nv;
-      if (!animate) {
-        retireVideo(document.getElementById(MARKER + '-video'));
-        nv.id = MARKER + '-video';
-        nv.play().catch(function() {});
-        applyKb(false);
+      // The video paints over the whole layer; a leftover poster background
+      // from a static state would keep an extra full-screen image composited
+      // behind it (and show through the fade on the next switch). During a
+      // transition the OLD image must stay until promote, or the screen goes
+      // blank while the new video warms up.
+      if (!animate) wp.style.backgroundImage = 'none';
+      if (reuseVid) {
+        // Appearance-only push: the live element already carries this exact
+        // src. Keep playing (or stay parked while hidden) and let the CSS
+        // swap below do the whole job \u2014 no second decoder, no progress reset.
+        window.__zcodeBeautify.lastLoadAt = 0;
+      } else {
+        var nv = document.createElement('video');
+        // NO autoplay attribute: the element must stay parked until the
+        // transition arms (autoplay would start playback on attach and defeat
+        // the single-decoder warm-up).
+        nv.setAttribute('loop', '');
+        nv.setAttribute('playsinline', '');
+        // Born in the wallpaper layer \u2014 its final home. NOT playing yet: the
+        // warm-up only needs the FIRST frame (preload decodes it), so the old
+        // wallpaper keeps the only active decoder until the animation starts.
+        // Two parallel 1080p decodes during warm-up was a real GPU spike.
+        nv.setAttribute('preload', 'auto');
+        nv.muted = VOL === 0;
+        nv.volume = VOL / 100;
+        nv.style.cssText = vidBase + (animate ? 'opacity:0;' : '');
+        nv.setAttribute('src', VIDEO_SRC);
+        nv.load();
+        wp.appendChild(nv);
+        newVid = nv;
+        if (!animate) {
+          retireVideo(document.getElementById(MARKER + '-video'));
+          nv.id = MARKER + '-video';
+          window.__zcodeBeautify.lastLoadAt = 0;
+          zbSyncPlayback();
+          applyKb(false);
+        }
       }
     } else if (${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+      if (!animate) retireVideo(document.getElementById(MARKER + '-video'));
       if (!holder) holder = wp; // instant image switch paints the main layer directly
       holder.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
     }
@@ -721,6 +878,9 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         done = true;
         window.__zcodeBeautify.finishFade = null;
         style.textContent = CSS_TEXT; // deferred theme swap \u2014 motion is over
+        // The panel's live preview writes inline filter/transform on the
+        // wallpaper layer; once the real stylesheet lands it is authoritative.
+        if (wp) { wp.style.filter = ''; wp.style.transform = ''; }
         // The outgoing video is retired, not removed \u2014 see retireVideo.
         retireVideo(document.getElementById(MARKER + '-video'));
         if (VIDEO_SRC) {
@@ -731,7 +891,11 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
             // Settle in place (opacity 1, animation styles dropped). No DOM
             // move: reparenting would rebuild the video surface.
             newVid.style.cssText = vidBase;
-            newVid.play().catch(function() {});
+            window.__zcodeBeautify.lastLoadAt = 0;
+            // Visibility-aware: a window hidden during the transition must
+            // not start decoding behind the scenes; becoming visible again
+            // re-syncs this exact instance.
+            zbSyncPlayback();
           }
         } else if (overlay && overlay.parentNode) {
           wp.style.backgroundImage = overlay.style.backgroundImage;
@@ -755,11 +919,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         } else if (newVid) {
           newVid.style.cssText = vidBase + vidFx;
           // Playback starts WITH the animation \u2014 the parked element held no
-          // decoder session until this exact moment.
-          newVid.play().catch(function() {});
+          // decoder session until this exact moment. A hidden window keeps
+          // the element parked; promote installs it and sync pauses it.
+          if (zbVisible()) newVid.play().catch(function() {});
           newVid.addEventListener('animationend', promote);
         }
-        setTimeout(promote, 780);
+        zbLater(promote, 780);
       };
       // Warm the new content first: a parked (paused) video needs
       // readyState >= 2 \u2014 the first frame decoded and renderable \u2014 before the
@@ -770,7 +935,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         if (newVid.readyState >= 2) startAnim();
         else {
           newVid.addEventListener('loadeddata', startAnim);
-          setTimeout(startAnim, 900);
+          zbLater(startAnim, 900);
         }
       } else {
         var im = new Image();
@@ -779,14 +944,22 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         im.onload = warm;
         im.onerror = startAnim;
         im.src = imSrc;
-        setTimeout(startAnim, 600);
+        zbLater(startAnim, 600);
       }
     }
   }
 
-  if (!cssDeferred) style.textContent = CSS_TEXT;
+  if (!cssDeferred) {
+    style.textContent = CSS_TEXT;
+    // Drop a stale panel-preview inline override: the stylesheet now carries
+    // the pushed blur/transform, and an old inline value would silently win.
+    if (wp) { wp.style.filter = ''; wp.style.transform = ''; }
+  }
   // Instant switches (and option-only pushes) settle Ken Burns right away.
   if (HAS_NEW) applyKb(KB_ON);
+  // One entry point after the DOM work: plays/pauses and arms the watchdog
+  // according to the live element + real visibility (also covers reuseVid).
+  zbSyncPlayback();
 
   var FIT = ${JSON.stringify(payload.fit ?? "cover")};
   var bp = document.getElementById(MARKER + '-backdrop');
@@ -3431,49 +3604,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     }
   }
 
-  // Keep the loop alive. Chromium's media suspension can freeze a nominally
-  // playing wallpaper video (paused:false but the clock stops \u2014 occlusion
-  // misdetection is common with transparent Electron windows), so a watchdog
-  // samples currentTime and kicks the element whenever the page is visible
-  // but the clock is frozen, paused, or ended.
-  if (!window.__zcodeBeautify.visBound) {
-    window.__zcodeBeautify.visBound = true;
-    document.addEventListener('visibilitychange', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (!v) return;
-      if (document.hidden) { v.pause(); } else { v.play().catch(function() {}); }
-    });
-    window.addEventListener('focus', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (v) v.play().catch(function() {});
-    });
-    window.addEventListener('pageshow', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (v) v.play().catch(function() {});
-    });
-  }
-  if (!window.__zcodeBeautify.watchdog) {
-    window.__zcodeBeautify.stallCount = 0;
-    window.__zcodeBeautify.lastClock = -1;
-    window.__zcodeBeautify.watchdog = setInterval(function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (!v) return;
-      var S = window.__zcodeBeautify;
-      if (document.hidden) { S.lastClock = -1; return; }
-      if (v.ended || v.paused) {
-        S.stallCount = 0;
-        v.play().catch(function() {});
-      } else if (!v.paused && v.readyState >= 2 && S.lastClock === v.currentTime) {
-        // nominally playing but the media clock is frozen
-        S.stallCount++;
-        if (S.stallCount >= 2) { v.load(); }
-        v.play().catch(function() {});
-      } else {
-        S.stallCount = 0;
-      }
-      S.lastClock = v.currentTime;
-    }, 2000);
-  }
+  // Playback lifecycle, visibility handling and the stall watchdog are
+  // installed at the TOP of this body (zbInstallLifecycle) so every push \u2014
+  // including the fast paths \u2014 carries the current controller. Nothing to do
+  // here; a second copy would stack event listeners.
 
   // Persist for the panel's self-heal path (best effort; large wallpapers may
   // exceed the localStorage quota, in which case only the CSS is saved).
@@ -3574,6 +3708,30 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
 var LIST_PAGING_VER = 9;
 function buildResetScript(marker = "zcode-beautify", opts = {}) {
   return `(function(){
+  // Playback teardown FIRST: unpause is not enough \u2014 the decoder must be
+  // released and every pending transition callback retired before the layer
+  // is detached. Without this a reset could leave a hidden <video> decoding
+  // (or a late promote resurrecting the wallpaper) after the look is gone.
+  (function(){
+    var wp = document.getElementById(${JSON.stringify(marker)} + '-wallpaper');
+    if (wp) wp.querySelectorAll('video').forEach(function(v){
+      try { v.pause(); } catch (e) {}
+      try { v.removeAttribute('src'); v.load(); } catch (e) {}
+    });
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.playCleanup) { try { S.playCleanup(); } catch (e) {} S.playCleanup = null; }
+    S.playVer = null;
+    if (S.watchdog) { clearInterval(S.watchdog); S.watchdog = null; }
+    if (S.transitionTimers) {
+      S.transitionTimers.forEach(function(t){ clearTimeout(t); });
+      S.transitionTimers = [];
+    }
+    S.finishFade = null;
+    S.lastClock = -1;
+    S.stallCount = 0;
+    S.lastLoadAt = 0;
+  })();
   document.getElementById(${JSON.stringify(marker)} + '-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-fade-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-wallpaper')?.remove();

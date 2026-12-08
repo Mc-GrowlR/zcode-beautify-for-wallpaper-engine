@@ -4,7 +4,7 @@ import {
   dataDir,
   experimentalEnabled,
   loadConfig
-} from "./chunk-HYEAXDTU.js";
+} from "./chunk-IGWCCRZJ.js";
 import {
   findExecutable,
   target

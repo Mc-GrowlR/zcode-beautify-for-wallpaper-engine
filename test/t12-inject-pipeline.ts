@@ -134,6 +134,7 @@ function check(label: string, cond: boolean, extra = "") {
   });
   check("payload wallpaper layer present", payload.css.includes("#zcode-beautify-wallpaper"));
   check("payload bakes the queue overlap mask", payload.css.includes("[data-testid=\"v4-queue\"]"));
+  check("payload covers the file-tree sticky folder row", payload.css.includes('data-testid="workspace-file-tree-panel"') && payload.css.includes('workspace-file-tree-row-'));
   check("queue mask is transparent (no veil/stack band)", payload.css.includes("mask-image") && !payload.css.includes("--color-popover"));
   check("payload normalizes bubbleLook.customCss (serve-side sanitize)", !payload.bubbleLook?.customCss?.includes("</style"));
   check("payload keeps the custom preset", payload.bubbleLook?.preset === "custom");

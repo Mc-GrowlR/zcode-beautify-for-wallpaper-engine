@@ -159,6 +159,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const wall = buildPrismCss(normalizePrism({ enabled: true }), { wallpaperActive: true });
   check("wallpaper → transparent canvas + translucent surfaces",
     wall.includes("--color-background:transparent;") && wall.includes("--color-sidebar:rgba(9,9,11,0.7);"));
+  check("dark bubble lifts onto an accent-tinted selected card",
+    wall.includes("--color-user-message-bubble:color-mix(in srgb, var(--color-primary) 15%, rgba(28,28,34,0.8));"));
+  check("opaque dark bubble keeps the same elevation",
+    opaque.includes("--color-user-message-bubble:color-mix(in srgb, var(--color-primary) 15%, #1C1C22);"));
+  check("light bubble stays the plain palette surface",
+    opaque.includes("--color-user-message-bubble:#EAF1FB;"));
 
   const components = css("obsidian");
   for (const sel of ["#sidebar", "[data-v4-user-input-bubble]", "[data-testid=\"v4-composer\"] [data-composer-layout]",

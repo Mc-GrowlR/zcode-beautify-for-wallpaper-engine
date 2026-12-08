@@ -699,8 +699,12 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  filter: blur(${config.blur}px);
-  transform: scale(${config.blur > 0 ? 1.04 : 1});
+  ${config.blur > 0
+    // `filter: blur(0px)` is NOT free: any filter forces the wallpaper layer
+    // (and a <video> inside it) through an offscreen filter pass every frame.
+    // With blur off, `none` lets the video composite directly.
+    ? `filter: blur(${config.blur}px);\n  transform: scale(1.04);`
+    : `filter: none;\n  transform: none;`}
 }
 #zcode-beautify-backdrop {
   position: fixed;
@@ -774,6 +778,31 @@ ${rootSelector} { background: transparent !important; }
   mask-position: 0 0, 0 var(--zb-queue-wrap-y), 100% var(--zb-queue-wrap-y);
   mask-repeat: no-repeat;
 }`);
+
+  // 文件树吸顶文件夹 (workspace file-tree sticky folders): the native sticky
+  // header relies on `bg-background` painting an opaque cover, but every theme
+  // path turns --color-background transparent so the wallpaper shows. The
+  // virtual row underneath then ghosts through the pinned folder label (two
+  // copies of the same name). Re-composite the panel paint on the sticky
+  // wrapper: three stacked layers raise the effective alpha (~0.7 → ~0.99) so
+  // the row below no longer reads through. The panel token is mixed 4:1 with
+  // black when a wallpaper actually paints: its MD3 light neutral sits lighter
+  // than the dimmed wallpaper behind the translucent panel, and the bare token
+  // reads as a bright band instead of part of the panel. `:has` scopes this to
+  // the file-tree overlay only.
+  if (app.id === "zcode") {
+    const stickyFill = hasWallpaperLayer
+      ? "color-mix(in srgb, var(--color-panel, rgba(24, 24, 27, 0.92)) 80%, #000)"
+      : "var(--color-panel, rgba(24, 24, 27, 0.92))";
+    parts.push(`section[data-testid="workspace-file-tree-panel"] div.sticky:has([data-testid^="workspace-file-tree-row-"]) > div {
+  --zb-filetree-sticky-fill: ${stickyFill};
+  background-color: var(--zb-filetree-sticky-fill) !important;
+  background-image:
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)) !important;
+}`);
+  }
 
   if (assets && !prismOn) {
     // Monet recolors the UI from the wallpaper; the wallpaper toggle only

@@ -44,6 +44,7 @@ function config(extra: Partial<BeautifyConfig> = {}): BeautifyConfig {
   check("border tokens are re-colored", payload.css.includes("--wb-border-default:"));
   check("no ZCode token leaks into the WorkBuddy payload", !payload.css.includes("--color-background:"));
   check("no ZCode queue mask for WorkBuddy", !payload.css.includes('data-testid="v4-queue"'));
+  check("no ZCode file-tree sticky cover for WorkBuddy", !payload.css.includes("workspace-file-tree-panel"));
   check("sidebar dim uses WorkBuddy's sidebar anchor", payload.css.includes("[data-sidebar-motion]"));
   check("dim variable still drives the wallpaper scrim", payload.css.includes("--zcode-beautify-dim:"));
 

@@ -172,7 +172,7 @@ export function buildPanelScript(
     '#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }',
     '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 7px 9px; min-height: 36px;',
       ' border-radius: 8px; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--zb-muted);',
-      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .12s ease, color .12s ease; }',
+      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .16s ease, color .16s ease, border-color .16s ease; }',
     '.zb-tab:hover { background: #202d3a; color: #eef2f6; }',
     '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 16px; line-height: 1; }',
     // Each nav item carries both icon sets: the geometric glyphs suit the new
@@ -183,26 +183,42 @@ export function buildPanelScript(
     '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px;',
       ' border-radius: 2px; background: var(--zb-accent); }',
     '#zb-nav-empty { margin: 0; padding: 7px 3px; color: var(--zb-muted); font-size: 11px; }',
-    '#zb-tab-main.zb-pane-in, #zb-tab-look.zb-pane-in, #zb-tab-chat.zb-pane-in, #zb-tab-components.zb-pane-in, #zb-tab-sched.zb-pane-in, #zb-tab-settings.zb-pane-in, #zb-tab-about.zb-pane-in { animation: zb-pane-in 150ms ease; }',
-    '@keyframes zb-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }',
-    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 16px;',
+    // Secondary nav (二级目录): rendered from the active page's own group
+    // titles, moved under whichever primary tab is open. The left rail is the
+    // only indent cue; selected paint reuses the accent token so classic and
+    // new skins both follow their own palette.
+    '#zb-subnav { display: flex; flex-direction: column; gap: 1px; margin: -2px 0 2px 13px; padding: 2px 0 2px 9px;',
+      ' border-left: 1px solid var(--zb-rule); }',
+    '#zb-subnav[hidden] { display: none; }',
+    '.zb-subnav-item { display: block; width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid transparent;',
+      ' border-radius: 6px; background: transparent; color: var(--zb-muted); font-size: 11.5px; line-height: 1.35;',
+      ' text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;',
+      ' transition: background .12s ease, color .12s ease, border-color .12s ease; }',
+    '.zb-subnav-item:hover { background: color-mix(in srgb, var(--zb-accent) 9%, transparent); color: #eef2f6; }',
+    '.zb-subnav-item[data-active="1"] { background: color-mix(in srgb, var(--zb-accent) 14%, transparent);',
+      ' border-color: color-mix(in srgb, var(--zb-accent) 38%, transparent); color: var(--zb-accent); font-weight: 600; }',
+    '#zb-view { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }',
+    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 16px;',
       ' display: flex; flex-direction: column; }',
     '#zb-body::-webkit-scrollbar { width: 6px; }',
     '#zb-body::-webkit-scrollbar-thumb { background: #3b4e5f; border-radius: 5px; border: 1px solid #111821; }',
+    '.zb-page { flex: 1; display: flex; flex-direction: column; }',
+    '.zb-page-out { position: absolute; top: 0; left: 0; z-index: 1; overflow: hidden; pointer-events: none; }',
+    '.zb-page-out > .zb-page { position: absolute; }',
     '.zb-page-head { position: relative; flex: none; overflow: hidden; margin: 0 0 16px; padding: 12px 15px 13px;',
       ' border-radius: 11px; border: 1px solid #2c454b; background: linear-gradient(107deg, #1b2c37, #1b3439); }',
     '.zb-page-head::after { content: ""; position: absolute; right: -25px; top: -54px; width: 168px; height: 168px;',
       ' border: 1px solid #3c615d; border-radius: 50%; box-shadow: 0 0 0 15px rgba(141,232,210,.045), 0 0 0 32px rgba(141,232,210,.027);',
       ' pointer-events: none; }',
-    '#zb-page-title, #zb-page-desc { position: relative; z-index: 1; margin: 0; }',
-    '#zb-page-title { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
-    '#zb-page-desc { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
+    '.zb-page-head > :is(h2, p) { position: relative; z-index: 1; margin: 0; }',
+    '.zb-page-head > h2 { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
+    '.zb-page-head > p { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
     '.zb-block { margin-bottom: 16px; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { margin-bottom: 0; }',
     // Fixed-height window + short page = leftover blank under the last card.
     // Stretch the visible pane's LAST block (and its last card) to fill the
     // column so the card surface runs to the bottom edge instead of raw empty
-    // space. (Blocks sit inside pane divs, not directly under #zb-body — and
+    // space. (Blocks sit inside pane divs, under .zb-page, and
     // :not([hidden]) keeps display:flex from un-hiding the inactive panes.)
     // Pages taller than the window keep scrolling — flex-grow only claims
     // leftover space.
@@ -439,7 +455,11 @@ export function buildPanelScript(
     '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-radius: 7px;',
       ' border: 1px solid #3e5061; background: #141e29; color: inherit; font-size: 12px;',
       ' line-height: 1.4; cursor: pointer; outline: none; flex: 0 1 auto;',
-      ' min-width: min(var(--zb-dd-width, 96px), 100%); transition: border-color .12s ease, background .12s ease; }',
+      // Keep the minimum a concrete length: a percentage in min() is not
+      // counted into the parent flex container's intrinsic width, so .zb-ctrl
+      // sized itself to the button text and let the dropdown + adjacent action
+      // (e.g. 自定义…) overflow the settings row.
+      ' min-width: var(--zb-dd-width, 96px); transition: border-color .12s ease, background .12s ease; }',
     '.zb-dd:hover, .zb-dd:focus-visible, .zb-dd[aria-expanded="true"] { border-color: #72b5a8; background: #1b3136; }',
     '.zb-dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }',
     '.zb-dd-chev { flex: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5);',
@@ -665,6 +685,8 @@ export function buildPanelScript(
       ' #zb-side { width: auto; gap: 6px; padding: 8px 10px 5px; border-right: 0; border-bottom: 1px solid var(--zb-rule); overflow: visible; }',
       ' #zb-tabs { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }',
       ' #zb-tabs .zb-tab[data-tab="about"] { margin-top: 0; }',
+      ' #zb-subnav { flex: 0 0 100%; flex-direction: row; flex-wrap: wrap; gap: 4px; margin: 0; padding: 2px 0 0 9px; border-left: 0; }',
+      ' .zb-subnav-item { width: auto; max-width: 100%; padding: 4px 9px; }',
       ' .zb-tab { gap: 4px; padding: 5px 7px; min-height: 30px; }',
       ' .zb-tab .zb-ico { width: 13px; font-size: 14px; }',
       ' #zb-body { padding: 12px 10px; }',
@@ -684,8 +706,7 @@ export function buildPanelScript(
       ' .zb-cfg-row .zb-btn { flex: 1 1 90px; }',
     ' }',
     '@media (prefers-reduced-motion: reduce) {',
-      ' #zb-panel .zb-pane-in { animation: none !important; }',
-      ' #zb-panel :is(.zb-tab, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
+      ' #zb-panel :is(.zb-tab, .zb-subnav-item, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
     ' }',
     // While offline the controls hold nothing we could read, so they must not
     // look interactive — a slider parked mid-track next to a "0px" label reads
@@ -738,7 +759,9 @@ export function buildPanelScript(
     '    </nav>' +
     '    <p id="zb-nav-empty" role="status" hidden>没有匹配的分类</p>' +
     '  </div>' +
+    '  <div id="zb-view">' +
     '  <div id="zb-body">' +
+    '    <div class="zb-page" id="zb-page">' +
     '    <div class="zb-page-head"><h2 id="zb-page-title">壁纸</h2><p id="zb-page-desc">管理图片、动态壁纸和最近使用记录。</p></div>' +
     '    <div id="zb-tab-main">' +
     '    <div class="zb-block zb-collapsible" id="zb-card-history">' +
@@ -1115,6 +1138,8 @@ export function buildPanelScript(
     '          <button type="button" data-panel-style="classic" title="经典:改版前的蓝紫磨砂玻璃面板">经典</button>' +
     '          <button type="button" data-panel-style="gpt" title="新版:墨绿卡片式面板">新版</button>' +
     '        </div></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">展开二级目录</span><span class="zb-set-sub">点击左侧分类时,在该分类下方展开当前页的分组目录;关闭后点击分类只切换页面,不显示二级目录</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-subnav-expand" checked title="开启:点击分类展开该页的分组目录;关闭:二级目录不再展开"></label></div>' +
     '      </div>' +
     '    </div>' +
     '    <div class="zb-block" id="zb-card-config">' +
@@ -1270,6 +1295,8 @@ export function buildPanelScript(
     '      </div>' +
     '    </div>' +
     '    </div>' +
+    '  </div>' +
+    '  </div>' +
     '  </div>' +
     '  </div>' +
     '  <div id="zb-footer"><div id="zb-status" role="status"></div><span class="zb-shortcut"><kbd>Alt+B</kbd>切换面板</span></div>' +
@@ -3405,7 +3432,7 @@ export function buildPanelScript(
     var card = $('zb-card-images'), list = $('zb-lib-images');
     if (!card || !list) return;
     var pane = $('zb-tab-main');
-    if (pane && pane.hidden) return;
+    if (pane && (pane.hidden || activeTab !== 'main')) return;
     var cs = getComputedStyle(card);
     var chromeY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
       + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
@@ -4410,7 +4437,7 @@ export function buildPanelScript(
   var zbLibDirty = true;
   function markLibDirty() {
     zbLibDirty = true;
-    if (!$('zb-tab-main').hidden) { reloadMainLists(); }
+    if (activeTab === 'main') reloadMainLists();
   }
   function reloadMainLists() {
     zbLibDirty = false;
@@ -4433,30 +4460,86 @@ export function buildPanelScript(
     about: '查看版本、项目来源和服务状态。'
   };
   var activeTab = 'main';
-  function switchTab(name) {
+  var zbStopPageMotion = null;
+  function zbReducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  function zbAnimatePageChange(pane, body) {
+    var page = $('zb-page');
+    var view = $('zb-view');
+    if (typeof page.animate !== 'function' || !body.clientHeight || root.getAttribute('data-offline') === '1') return false;
+    var viewport = view.getBoundingClientRect();
+    var bounds = page.getBoundingClientRect();
+    var layer = document.createElement('div');
+    layer.className = 'zb-page-out';
+    layer.setAttribute('inert', '');
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.width = body.clientWidth + 'px';
+    layer.style.height = body.clientHeight + 'px';
+    var outgoing = document.createElement('div');
+    outgoing.className = 'zb-page';
+    outgoing.style.left = (bounds.left - viewport.left) + 'px';
+    outgoing.style.top = (bounds.top - viewport.top) + 'px';
+    outgoing.style.width = bounds.width + 'px';
+    outgoing.style.height = bounds.height + 'px';
+    var title = page.firstElementChild.cloneNode(true);
+    title.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
+    var nextPane = pane.nextSibling;
+    outgoing.appendChild(title);
+    layer.appendChild(outgoing);
+    view.appendChild(layer);
+    // Reuse the live pane so thumbnails and form controls keep their state.
+    outgoing.appendChild(pane);
+    var reduced = zbReducedMotion();
+    var timing = { duration: reduced ? 110 : 180, easing: 'ease-in-out', fill: 'both' };
+    var exit = layer.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    var frames = reduced
+      ? [{ opacity: .35 }, { opacity: 1 }]
+      : [{ opacity: .35, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }];
+    var enter = page.animate(frames, timing);
+    zbStopPageMotion = function () {
+      exit.onfinish = null;
+      exit.cancel();
+      enter.cancel();
+      pane.hidden = true;
+      page.insertBefore(pane, nextPane);
+      layer.remove();
+      zbStopPageMotion = null;
+    };
+    exit.onfinish = zbStopPageMotion;
+    return true;
+  }
+  function switchTab(name, animate) {
     if (ZB_TABS.indexOf(name) < 0) name = 'main';
+    var tabChanged = activeTab !== name;
+    if (tabChanged) {
+      if (zbStopPageMotion) zbStopPageMotion();
+      var body = $('zb-body');
+      var previous = $('zb-tab-' + activeTab);
+      if (!animate || !zbAnimatePageChange(previous, body)) previous.hidden = true;
+      if (zbSubnavPadBase !== null) {
+        body.style.paddingBottom = '';
+        zbSubnavPadBase = null;
+        zbSubnavPadExtra = 0;
+      }
+      zbSubnavActiveKey = null;
+      activeTab = name;
+      $('zb-tab-' + name).hidden = false;
+    }
     for (var i = 0; i < navTabs.length; i++) {
       var tab = navTabs[i];
       var selected = ZB_TABS[i] === name;
       tab.setAttribute('data-active', selected ? '1' : '0');
       if (selected) {
         tab.setAttribute('aria-current', 'page');
-        $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
+        if (tabChanged) $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
       } else tab.removeAttribute('aria-current');
     }
-    $('zb-page-desc').textContent = pageDescriptions[name];
-    if (activeTab !== name) $('zb-body').scrollTop = 0;
-    activeTab = name;
-    var pane = null;
-    for (var p = 0; p < ZB_TABS.length; p++) {
-      var el = $('zb-tab-' + ZB_TABS[p]);
-      el.hidden = ZB_TABS[p] !== name;
-      if (ZB_TABS[p] === name) pane = el;
+    if (tabChanged) {
+      $('zb-page-desc').textContent = pageDescriptions[name];
+      body.scrollTop = 0;
     }
-    // Silk: a short fade-and-rise so the pane change reads as one motion.
-    pane.classList.remove('zb-pane-in');
-    void pane.offsetWidth;
-    pane.classList.add('zb-pane-in');
+    zbSyncSubnav(name, animate && tabChanged);
     try { localStorage.setItem('zcode-beautify:tab', name); } catch (e) {}
     // Coming back to 壁纸: the pane was display:none (no measurable heights),
     // so re-fill the images list now that it renders again.
@@ -4468,9 +4551,262 @@ export function buildPanelScript(
       if (zbLibDirty) reloadMainLists();
     }
   }
+
+  // --- secondary navigation (二级目录) --------------------------------------
+  // The directory is derived from the page itself: every visible direct
+  // .zb-block with a .zb-block-title becomes one entry, in DOM order. Blocks
+  // use their own id as the stable key; the rest get a persistent
+  // data-zb-nav-key attribute. No title is hardcoded here, so a rename, a
+  // reorder or hiding the group is reflected on the next build.
+  var zbSubnavEl = null;
+  var zbSubnavActiveKey = null;
+  var zbSubnavTargets = Object.create(null);
+  var zbSubnavSeq = 0;
+  var zbSubnavSyncTimer = null;
+  var zbSubnavMotion = null;
+  // Bottom padding grows on demand when a last-section entry cannot reach the
+  // top of the scroll pane; otherwise the list simply ends too early.
+  var zbSubnavPadBase = null;
+  var zbSubnavPadExtra = 0;
+  var SUBNAV_EXPAND_KEY = 'zcode-beautify:subnav-expand';
+  var zbSubnavExpand = true;
+
+  function zbSubnavTabEl(name) {
+    for (var i = 0; i < navTabs.length; i++) {
+      if (navTabs[i].getAttribute('data-tab') === name) return navTabs[i];
+    }
+    return null;
+  }
+  function zbSubnavTitle(block) {
+    return block.querySelector(':scope > .zb-block-title') || block.querySelector('.zb-block-title');
+  }
+  function zbSubnavVisible(block) {
+    if (!block || block.hidden) return false;
+    var cs = null;
+    try { cs = window.getComputedStyle(block); } catch (e) {}
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    var title = zbSubnavTitle(block);
+    if (!title || title.hidden) return false;
+    try { cs = window.getComputedStyle(title); } catch (e) { cs = null; }
+    return !(cs && (cs.display === 'none' || cs.visibility === 'hidden'));
+  }
+  function zbSubnavGroupKey(block) {
+    if (block.id) return block.id;
+    var key = block.getAttribute('data-zb-nav-key');
+    if (!key) {
+      key = 'zb-group-' + (++zbSubnavSeq);
+      block.setAttribute('data-zb-nav-key', key);
+    }
+    return key;
+  }
+  function zbSubnavLabel(block) {
+    var title = zbSubnavTitle(block);
+    if (!title) return '';
+    var clone = title.cloneNode(true);
+    var junk = clone.querySelectorAll('button, .zb-fold, .zb-fold-txt, .zb-act, .zb-ico');
+    for (var i = 0; i < junk.length; i++) {
+      if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
+    }
+    return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  function zbSyncSubnav(name, animate) {
+    if (!name) name = activeTab;
+    var pane = $('zb-tab-' + name);
+    var tab = zbSubnavTabEl(name);
+    var entries = [];
+    zbSubnavTargets = Object.create(null);
+    if (pane) {
+      var kids = pane.children;
+      for (var i = 0; i < kids.length; i++) {
+        var block = kids[i];
+        if (!block.classList || !block.classList.contains('zb-block')) continue;
+        if (!zbSubnavVisible(block)) continue;
+        var label = zbSubnavLabel(block);
+        if (!label) continue;
+        var key = zbSubnavGroupKey(block);
+        zbSubnavTargets[key] = block;
+        entries.push({ key: key, label: label });
+      }
+    }
+    if (!entries.length) {
+      if (zbSubnavEl) {
+        zbSubnavEl.textContent = '';
+        zbSubnavEl.hidden = true;
+      }
+      return;
+    }
+    if (!zbSubnavEl) {
+      zbSubnavEl = document.createElement('div');
+      zbSubnavEl.id = 'zb-subnav';
+      zbSubnavEl.hidden = true;
+      zbSubnavEl.setAttribute('role', 'navigation');
+    }
+    var tabLabel = tab ? (tab.querySelector('.zb-tab-label') || tab).textContent.trim() : name;
+    zbSubnavEl.setAttribute('aria-label', tabLabel + '分组');
+    var buttons = new Map(Array.from(zbSubnavEl.children, function (btn) {
+      return [btn.getAttribute('data-zb-target'), btn];
+    }));
+    for (var j = 0; j < entries.length; j++) {
+      var entry = entries[j];
+      var btn = buttons.get(entry.key);
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'zb-subnav-item';
+        btn.setAttribute('data-zb-target', entry.key);
+      }
+      if (btn.textContent !== entry.label) {
+        btn.textContent = entry.label;
+        btn.title = entry.label;
+      }
+      if (entry.key === zbSubnavActiveKey) {
+        btn.setAttribute('data-active', '1');
+        btn.setAttribute('aria-current', 'location');
+      } else {
+        btn.removeAttribute('data-active');
+        btn.removeAttribute('aria-current');
+      }
+      var atIndex = zbSubnavEl.children[j];
+      if (btn !== atIndex) zbSubnavEl.insertBefore(btn, atIndex || null);
+      buttons.delete(entry.key);
+    }
+    buttons.forEach(function (btn) { btn.remove(); });
+    var moved = tab && zbSubnavEl.previousElementSibling !== tab;
+    var wasHidden = zbSubnavEl.hidden;
+    if (moved) tab.insertAdjacentElement('afterend', zbSubnavEl);
+    zbSubnavEl.hidden = !zbSubnavExpand || !!($('zb-nav-search').value || '').trim();
+    if (animate && (moved || wasHidden) && !zbSubnavEl.hidden && typeof zbSubnavEl.animate === 'function') {
+      if (zbSubnavMotion) zbSubnavMotion.cancel();
+      var reduced = zbReducedMotion();
+      var frames = reduced
+        ? [{ opacity: .55 }, { opacity: 1 }]
+        : [{ opacity: .55, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'translateY(0)' }];
+      zbSubnavMotion = zbSubnavEl.animate(frames, { duration: reduced ? 110 : 160, easing: 'ease-out' });
+    }
+  }
+  function zbSubnavExpandPref() {
+    try { return localStorage.getItem(SUBNAV_EXPAND_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function zbApplySubnavExpand(on, persist) {
+    zbSubnavExpand = on !== false;
+    var cb = $('zb-subnav-expand');
+    if (cb) cb.checked = zbSubnavExpand;
+    if (persist) {
+      try { localStorage.setItem(SUBNAV_EXPAND_KEY, zbSubnavExpand ? '1' : '0'); } catch (e) {}
+    }
+    if (zbSubnavEl) {
+      if (!zbSubnavExpand) zbSubnavEl.hidden = true;
+      else if (activeTab) zbSyncSubnav(activeTab, persist);
+    }
+  }
+  function zbSubnavJump(btn) {
+    var key = btn.getAttribute('data-zb-target');
+    var target = key ? zbSubnavTargets[key] : null;
+    if (!target) return;
+    if (zbStopPageMotion) zbStopPageMotion();
+    var body = $('zb-body');
+    var br = body.getBoundingClientRect();
+    var tr = target.getBoundingClientRect();
+    var wanted = body.scrollTop + (tr.top - br.top);
+    var max = body.scrollHeight - body.clientHeight;
+    if (max >= 0 && wanted > max + 1) {
+      // A group near the end has too little content beneath it to sit at the
+      // top. Grow only this pane's bottom padding by the missing distance so
+      // the heading can land fully at the top; switching tabs drops it.
+      if (zbSubnavPadBase === null) {
+        var base = 0;
+        try { base = parseFloat(window.getComputedStyle(body).paddingBottom) || 0; } catch (e) {}
+        zbSubnavPadBase = base;
+      }
+      var extra = wanted - max + 2;
+      if (extra > zbSubnavPadExtra) {
+        zbSubnavPadExtra = extra;
+        body.style.paddingBottom = (zbSubnavPadBase + extra) + 'px';
+        br = body.getBoundingClientRect();
+      }
+    }
+    // Only the right pane scrolls; the sidebar keeps its own scroll position.
+    var top = Math.max(0, body.scrollTop + (target.getBoundingClientRect().top - br.top));
+    if (!zbReducedMotion() && typeof body.scrollTo === 'function') body.scrollTo({ top: top, behavior: 'smooth' });
+    else body.scrollTop = top;
+    zbSubnavActiveKey = key;
+    var items = zbSubnavEl ? zbSubnavEl.querySelectorAll('.zb-subnav-item') : [];
+    for (var i = 0; i < items.length; i++) {
+      var on = items[i] === btn;
+      items[i].setAttribute('data-active', on ? '1' : '0');
+      if (on) items[i].setAttribute('aria-current', 'location');
+      else items[i].removeAttribute('aria-current');
+    }
+  }
+  function zbSubnavNodeHits(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.classList && (node.classList.contains('zb-block') || node.classList.contains('zb-block-title'))) return true;
+    return !!(node.querySelector && (node.querySelector('.zb-block') || node.querySelector('.zb-block-title')));
+  }
+  function zbSubnavMutations(muts) {
+    var pane = $('zb-tab-' + activeTab);
+    if (!pane) return;
+    var hit = false;
+    for (var i = 0; i < muts.length && !hit; i++) {
+      var m = muts[i], t = m.target;
+      if (!t || !pane.contains(t)) continue;
+      if (m.type === 'attributes') {
+        if (t.nodeType === 1 && t.classList &&
+            (t.classList.contains('zb-block') || t.classList.contains('zb-block-title'))) hit = true;
+      } else if (m.type === 'characterData') {
+        var p = t.parentElement;
+        if (p && p.closest('.zb-block-title')) hit = true;
+      } else {
+        if (t.nodeType === 1 && (t.matches('.zb-block-title') || t.closest('.zb-block-title'))) hit = true;
+        var nodes = (m.addedNodes && m.addedNodes.length) ? m.addedNodes : m.removedNodes;
+        for (var n = 0; nodes && n < nodes.length && !hit; n++) {
+          if (zbSubnavNodeHits(nodes[n])) hit = true;
+        }
+      }
+    }
+    if (!hit) return;
+    clearTimeout(zbSubnavSyncTimer);
+    zbSubnavSyncTimer = setTimeout(function () { zbSyncSubnav(activeTab); }, 80);
+  }
+  (function zbObserveSubnav() {
+    if (typeof MutationObserver !== 'function') return;
+    for (var i = 0; i < ZB_TABS.length; i++) {
+      var pane = $('zb-tab-' + ZB_TABS[i]);
+      if (!pane) continue;
+      new MutationObserver(zbSubnavMutations).observe(pane, {
+        childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['hidden', 'class', 'style']
+      });
+    }
+  })();
+  zbApplySubnavExpand(zbSubnavExpandPref(), false);
+  var zbSubnavExpandToggle = $('zb-subnav-expand');
+  if (zbSubnavExpandToggle) {
+    zbSubnavExpandToggle.addEventListener('change', function () {
+      zbApplySubnavExpand(this.checked, true);
+      status(this.checked ? '已开启二级目录' : '已关闭二级目录');
+    });
+  }
+  // Other windows share this localStorage area too. Route through the live
+  // generation, like the panel-skin preference above.
+  window.__zbApplySubnavExpand = zbApplySubnavExpand;
+  if (!window.__zbSubnavExpandBound) {
+    window.__zbSubnavExpandBound = true;
+    window.addEventListener('storage', function (e) {
+      if (e.key === SUBNAV_EXPAND_KEY && typeof window.__zbApplySubnavExpand === 'function') {
+        window.__zbApplySubnavExpand(e.newValue !== '0', false);
+      }
+    });
+  }
+
   $('zb-tabs').addEventListener('click', function (e) {
+    var sub = e.target && e.target.closest ? e.target.closest('.zb-subnav-item') : null;
+    if (sub) {
+      zbSubnavJump(sub);
+      return;
+    }
     var b = e.target && e.target.closest ? e.target.closest('.zb-tab') : null;
-    if (b) switchTab(b.getAttribute('data-tab'));
+    if (b) switchTab(b.getAttribute('data-tab'), true);
   });
   function activateSavedTab() {
     var saved = 'main';
@@ -4492,6 +4828,12 @@ export function buildPanelScript(
       found = found || matches;
     });
     $('zb-nav-empty').hidden = found;
+    // The directory belongs to the open page, not to the category filter:
+    // hide it while filtering and rebuild it when the query is cleared.
+    if (zbSubnavEl) {
+      if (q) zbSubnavEl.hidden = true;
+      else zbSyncSubnav(activeTab, true);
+    }
   });
 
   // --- 关于 page: plugin identity + live serve status -------------------------
@@ -4893,6 +5235,8 @@ export function buildPanelScript(
         if (!rotStateTimer) { pollRotState(); rotStateTimer = zbEvery(pollRotState, 1000); }
       });
     } else {
+      if (zbStopPageMotion) zbStopPageMotion();
+      if (zbSubnavMotion) { zbSubnavMotion.cancel(); zbSubnavMotion = null; }
       hideHoverPreview(); // thumbnails vanish under the closed panel
       if (root.getAttribute('data-offline') !== '1') beat(false);
       if (rotStateTimer) { clearInterval(rotStateTimer); rotStateTimer = null; }

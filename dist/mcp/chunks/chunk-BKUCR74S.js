@@ -413,6 +413,7 @@ function specRows(spec, p, mode, wall, dim) {
   const accentSoft = "color-mix(in srgb, var(--color-primary) 14%, transparent)";
   const accentWash = "color-mix(in srgb, var(--color-primary) 8%, transparent)";
   const specular = mode === "dark" ? spec.specular : spec.specular;
+  const bubbleSurface = mode === "dark" ? `color-mix(in srgb, var(--color-primary) 15%, ${surf(spec.cardSelected, 0.8)})` : surf(spec.bubble, 0.6);
   return [
     `--color-background:${wall ? "transparent" : spec.canvas};`,
     `--color-background-alt:${surf(spec.canvas, 0.66)};`,
@@ -436,7 +437,7 @@ function specRows(spec, p, mode, wall, dim) {
     `--color-input-border:${spec.inputBorder};`,
     `--color-input-border-hover:color-mix(in srgb, var(--color-primary) 34%, ${spec.inputBorder});`,
     `--color-input-border-focused:var(--color-primary);`,
-    `--color-user-message-bubble:${surf(spec.bubble, 0.6)};`,
+    `--color-user-message-bubble:${bubbleSurface};`,
     `--color-markdown-inline-code:${surf(spec.inlineCode, 0.72)};`,
     `--color-menu:${surf(spec.menu, 0.95)};`,
     `--color-menu-hover:${accentWash};`,

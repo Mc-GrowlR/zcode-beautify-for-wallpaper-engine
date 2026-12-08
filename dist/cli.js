@@ -258,6 +258,7 @@ function specRows(spec, p2, mode, wall, dim) {
   const accentSoft = "color-mix(in srgb, var(--color-primary) 14%, transparent)";
   const accentWash = "color-mix(in srgb, var(--color-primary) 8%, transparent)";
   const specular = mode === "dark" ? spec.specular : spec.specular;
+  const bubbleSurface = mode === "dark" ? `color-mix(in srgb, var(--color-primary) 15%, ${surf(spec.cardSelected, 0.8)})` : surf(spec.bubble, 0.6);
   return [
     `--color-background:${wall ? "transparent" : spec.canvas};`,
     `--color-background-alt:${surf(spec.canvas, 0.66)};`,
@@ -281,7 +282,7 @@ function specRows(spec, p2, mode, wall, dim) {
     `--color-input-border:${spec.inputBorder};`,
     `--color-input-border-hover:color-mix(in srgb, var(--color-primary) 34%, ${spec.inputBorder});`,
     `--color-input-border-focused:var(--color-primary);`,
-    `--color-user-message-bubble:${surf(spec.bubble, 0.6)};`,
+    `--color-user-message-bubble:${bubbleSurface};`,
     `--color-markdown-inline-code:${surf(spec.inlineCode, 0.72)};`,
     `--color-menu:${surf(spec.menu, 0.95)};`,
     `--color-menu-hover:${accentWash};`,
@@ -1409,6 +1410,123 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var GOAL_API = ${JSON.stringify(payload.goalApi ?? "")};
   var PREV_GOAL_API = window.__zcodeBeautify.goalApi || '';
   window.__zcodeBeautify.goalApi = GOAL_API;
+
+  // --- wallpaper video playback lifecycle (single source of truth) ----------
+  // Runs BEFORE every fast path so a new build's controller lands even when
+  // the push itself is a no-op. Rules: play only while the wallpaper video
+  // exists (the wallpaper is enabled) AND the renderer is actually visible.
+  // Focus loss alone is NOT invisibility \u2014 a wallpaper window sitting next to
+  // the editor keeps playing; only visibilitychange (minimize/hide) pauses the
+  // decoder, and focus/pageshow merely re-sync the current instance.
+  // PLAY_VER stamps this controller: a serve restart that ships fixed
+  // lifecycle code re-installs over the previous generation's listeners;
+  // identical stamps keep them instead of stacking duplicates.
+  var PLAY_VER = '2';
+  var zbVideoEl = function() {
+    var v = document.getElementById(MARKER + '-video');
+    return v && !v.dataset.zbRetired ? v : null;
+  };
+  var zbVisible = function() {
+    return !document.hidden;
+  };
+  var zbStopWatchdog = function() {
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.watchdog) { clearInterval(S.watchdog); S.watchdog = null; }
+    S.lastClock = -1;
+    S.stallCount = 0;
+  };
+  var zbStartWatchdog = function() {
+    var S = window.__zcodeBeautify;
+    if (!S || S.watchdog) return;
+    S.watchdog = setInterval(function() {
+      var T = window.__zcodeBeautify;
+      if (!T) return;
+      var v = zbVideoEl();
+      // Hidden/minimized (or no live element): the watchdog has nothing to do
+      // \u2014 stop the timer instead of waking every 2s for a decoder that is
+      // deliberately parked.
+      if (!v || !zbVisible()) { zbStopWatchdog(); return; }
+      if (v.ended || v.paused) {
+        T.stallCount = 0;
+        v.play().catch(function() {});
+      } else if (v.readyState >= 2 && T.lastClock === v.currentTime) {
+        // Nominally playing but the media clock is frozen.
+        T.stallCount++;
+        if (T.stallCount >= 2) {
+          var now = Date.now();
+          // load() re-fetches the media and rebuilds the decoder. Retrying it
+          // every 4s while the clock never moves turned one suspension into a
+          // permanent decode/network tax; one attempt per 30s is enough.
+          if (!T.lastLoadAt || now - T.lastLoadAt > 30000) {
+            T.lastLoadAt = now;
+            try { v.load(); } catch (e) {}
+            v.play().catch(function() {});
+          }
+          T.stallCount = 0;
+        }
+      } else {
+        T.stallCount = 0;
+      }
+      T.lastClock = v.currentTime;
+    }, 2000);
+  };
+  var zbSyncPlayback = function() {
+    var v = zbVideoEl();
+    if (!v) { zbStopWatchdog(); return; }
+    if (!zbVisible()) {
+      try { v.pause(); } catch (e) {}
+      zbStopWatchdog();
+      return;
+    }
+    if (v.paused || v.ended) v.play().catch(function() {});
+    zbStartWatchdog();
+  };
+  var zbInstallLifecycle = function() {
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.playVer === PLAY_VER && S.playCleanup) return;
+    if (S.playCleanup) { try { S.playCleanup(); } catch (e) {} }
+    // A pre-PLAY_VER generation's interval lives in the same slot with the
+    // old unthrottled load() retry \u2014 kill it before arming this one.
+    zbStopWatchdog();
+    var onVisible = function() { zbSyncPlayback(); };
+    var onPageShow = function() { zbSyncPlayback(); };
+    var onFocus = function() { zbSyncPlayback(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onFocus);
+    S.playVer = PLAY_VER;
+    S.playCleanup = function() {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onFocus);
+      zbStopWatchdog();
+    };
+    zbSyncPlayback();
+  };
+  // Pending transition timers (warm-up kick, promote watchdog). Kept in one
+  // list so a switch, a teardown or a reset can retire them instead of letting
+  // a stale callback promote a wallpaper that no longer exists.
+  var zbLater = function(fn, ms) {
+    var S = window.__zcodeBeautify;
+    if (!S.transitionTimers) S.transitionTimers = [];
+    var id = setTimeout(function() {
+      var i = S.transitionTimers.indexOf(id);
+      if (i >= 0) S.transitionTimers.splice(i, 1);
+      fn();
+    }, ms);
+    S.transitionTimers.push(id);
+    return id;
+  };
+  var zbClearTimers = function() {
+    var S = window.__zcodeBeautify;
+    if (!S || !S.transitionTimers) return;
+    for (var i = 0; i < S.transitionTimers.length; i++) clearTimeout(S.transitionTimers[i]);
+    S.transitionTimers = [];
+  };
+  zbInstallLifecycle();
+
   var BUBBLE = ${JSON.stringify(JSON.stringify(payload.bubbleLook ?? { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }))};
   var SPIN = ${JSON.stringify(JSON.stringify(payload.spinnerLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
   var LOAD = ${JSON.stringify(JSON.stringify(payload.chatLoadLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
@@ -1590,7 +1708,9 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     if (liveVid) {
       liveVid.muted = VOL === 0;
       liveVid.volume = VOL / 100;
-      liveVid.play().catch(function() {});
+      // Visibility-aware: a volume push must not wake a parked decoder in a
+      // hidden/minimized window (the lifecycle controller owns playback).
+      zbSyncPlayback();
     }
     window.__zcodeBeautify.vol = VOL;
     if (chatChanged) {
@@ -1772,7 +1892,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     document.documentElement.appendChild(wp);
   }
   // A transition still in flight (rapid switches) is promoted immediately
-  // first so only one overlay ever exists.
+  // first so only one overlay ever exists. Its pending timers are retired
+  // first: promote() is called synchronously below, and a late callback must
+  // not fire against the wallpaper state this push is about to rebuild.
+  zbClearTimers();
   if (window.__zcodeBeautify.finishFade) window.__zcodeBeautify.finishFade();
 
   // Retiring a video pauses and hides it but leaves the element in the DOM:
@@ -1790,21 +1913,41 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     v.style.opacity = '0';
     v.style.pointerEvents = 'none';
     v.dataset.zbRetired = '1';
+    zbStopWatchdog();
   };
   if (wp) {
     var strays = wp.querySelectorAll('video');
     for (var si = 0; si < strays.length; si++) {
       var sv = strays[si];
-      if (sv.id !== MARKER + '-video' || sv.dataset.zbRetired) sv.remove();
+      if (sv.dataset.zbRetired) { sv.remove(); continue; }
+      if (sv.id !== MARKER + '-video') { retireVideo(sv); sv.remove(); }
     }
   }
 
   if (!HAS_NEW) {
-    if (wp) wp.remove();
+    // Switching to a static wallpaper / empty state: stop the decoder and
+    // clear its source explicitly (a detached <video> may keep its decoder
+    // until GC on some platforms), then drop the layer and every pending
+    // callback that could revive it.
+    zbClearTimers();
+    window.__zcodeBeautify.finishFade = null;
+    if (wp) {
+      var deadVids = wp.querySelectorAll('video');
+      for (var di = 0; di < deadVids.length; di++) retireVideo(deadVids[di]);
+      wp.remove();
+    }
+    zbStopWatchdog();
+    window.__zcodeBeautify.lastLoadAt = 0;
   } else {
     var oldVid = document.getElementById(MARKER + '-video');
+    // Same loop URL already live: an appearance-only push (blur/dim/palette)
+    // must NOT rebuild the element. Keeping it preserves the decoder session,
+    // buffered ranges and currentTime, and avoids warming a second decoder for
+    // a transition that would show the identical picture.
+    var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
+      && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
-    var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none');
+    var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;
 
     // The image transition runs on a temporary overlay div. Videos NEVER live
     // in that overlay: promote would have to reparent the <video> into the
@@ -1862,31 +2005,46 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
 
     var newVid = null;
     if (VIDEO_SRC) {
-      var nv = document.createElement('video');
-      // NO autoplay attribute: the element must stay parked until the
-      // transition arms (autoplay would start playback on attach and defeat
-      // the single-decoder warm-up).
-      nv.setAttribute('loop', '');
-      nv.setAttribute('playsinline', '');
-      // Born in the wallpaper layer \u2014 its final home. NOT playing yet: the
-      // warm-up only needs the FIRST frame (preload decodes it), so the old
-      // wallpaper keeps the only active decoder until the animation starts.
-      // Two parallel 1080p decodes during warm-up was a real GPU spike.
-      nv.setAttribute('preload', 'auto');
-      nv.muted = VOL === 0;
-      nv.volume = VOL / 100;
-      nv.style.cssText = vidBase + (animate ? 'opacity:0;' : '');
-      nv.setAttribute('src', VIDEO_SRC);
-      nv.load();
-      wp.appendChild(nv);
-      newVid = nv;
-      if (!animate) {
-        retireVideo(document.getElementById(MARKER + '-video'));
-        nv.id = MARKER + '-video';
-        nv.play().catch(function() {});
-        applyKb(false);
+      // The video paints over the whole layer; a leftover poster background
+      // from a static state would keep an extra full-screen image composited
+      // behind it (and show through the fade on the next switch). During a
+      // transition the OLD image must stay until promote, or the screen goes
+      // blank while the new video warms up.
+      if (!animate) wp.style.backgroundImage = 'none';
+      if (reuseVid) {
+        // Appearance-only push: the live element already carries this exact
+        // src. Keep playing (or stay parked while hidden) and let the CSS
+        // swap below do the whole job \u2014 no second decoder, no progress reset.
+        window.__zcodeBeautify.lastLoadAt = 0;
+      } else {
+        var nv = document.createElement('video');
+        // NO autoplay attribute: the element must stay parked until the
+        // transition arms (autoplay would start playback on attach and defeat
+        // the single-decoder warm-up).
+        nv.setAttribute('loop', '');
+        nv.setAttribute('playsinline', '');
+        // Born in the wallpaper layer \u2014 its final home. NOT playing yet: the
+        // warm-up only needs the FIRST frame (preload decodes it), so the old
+        // wallpaper keeps the only active decoder until the animation starts.
+        // Two parallel 1080p decodes during warm-up was a real GPU spike.
+        nv.setAttribute('preload', 'auto');
+        nv.muted = VOL === 0;
+        nv.volume = VOL / 100;
+        nv.style.cssText = vidBase + (animate ? 'opacity:0;' : '');
+        nv.setAttribute('src', VIDEO_SRC);
+        nv.load();
+        wp.appendChild(nv);
+        newVid = nv;
+        if (!animate) {
+          retireVideo(document.getElementById(MARKER + '-video'));
+          nv.id = MARKER + '-video';
+          window.__zcodeBeautify.lastLoadAt = 0;
+          zbSyncPlayback();
+          applyKb(false);
+        }
       }
     } else if (${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+      if (!animate) retireVideo(document.getElementById(MARKER + '-video'));
       if (!holder) holder = wp; // instant image switch paints the main layer directly
       holder.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
     }
@@ -1900,6 +2058,9 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         done = true;
         window.__zcodeBeautify.finishFade = null;
         style.textContent = CSS_TEXT; // deferred theme swap \u2014 motion is over
+        // The panel's live preview writes inline filter/transform on the
+        // wallpaper layer; once the real stylesheet lands it is authoritative.
+        if (wp) { wp.style.filter = ''; wp.style.transform = ''; }
         // The outgoing video is retired, not removed \u2014 see retireVideo.
         retireVideo(document.getElementById(MARKER + '-video'));
         if (VIDEO_SRC) {
@@ -1910,7 +2071,11 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
             // Settle in place (opacity 1, animation styles dropped). No DOM
             // move: reparenting would rebuild the video surface.
             newVid.style.cssText = vidBase;
-            newVid.play().catch(function() {});
+            window.__zcodeBeautify.lastLoadAt = 0;
+            // Visibility-aware: a window hidden during the transition must
+            // not start decoding behind the scenes; becoming visible again
+            // re-syncs this exact instance.
+            zbSyncPlayback();
           }
         } else if (overlay && overlay.parentNode) {
           wp.style.backgroundImage = overlay.style.backgroundImage;
@@ -1934,11 +2099,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         } else if (newVid) {
           newVid.style.cssText = vidBase + vidFx;
           // Playback starts WITH the animation \u2014 the parked element held no
-          // decoder session until this exact moment.
-          newVid.play().catch(function() {});
+          // decoder session until this exact moment. A hidden window keeps
+          // the element parked; promote installs it and sync pauses it.
+          if (zbVisible()) newVid.play().catch(function() {});
           newVid.addEventListener('animationend', promote);
         }
-        setTimeout(promote, 780);
+        zbLater(promote, 780);
       };
       // Warm the new content first: a parked (paused) video needs
       // readyState >= 2 \u2014 the first frame decoded and renderable \u2014 before the
@@ -1949,7 +2115,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         if (newVid.readyState >= 2) startAnim();
         else {
           newVid.addEventListener('loadeddata', startAnim);
-          setTimeout(startAnim, 900);
+          zbLater(startAnim, 900);
         }
       } else {
         var im = new Image();
@@ -1958,14 +2124,22 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         im.onload = warm;
         im.onerror = startAnim;
         im.src = imSrc;
-        setTimeout(startAnim, 600);
+        zbLater(startAnim, 600);
       }
     }
   }
 
-  if (!cssDeferred) style.textContent = CSS_TEXT;
+  if (!cssDeferred) {
+    style.textContent = CSS_TEXT;
+    // Drop a stale panel-preview inline override: the stylesheet now carries
+    // the pushed blur/transform, and an old inline value would silently win.
+    if (wp) { wp.style.filter = ''; wp.style.transform = ''; }
+  }
   // Instant switches (and option-only pushes) settle Ken Burns right away.
   if (HAS_NEW) applyKb(KB_ON);
+  // One entry point after the DOM work: plays/pauses and arms the watchdog
+  // according to the live element + real visibility (also covers reuseVid).
+  zbSyncPlayback();
 
   var FIT = ${JSON.stringify(payload.fit ?? "cover")};
   var bp = document.getElementById(MARKER + '-backdrop');
@@ -4610,49 +4784,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     }
   }
 
-  // Keep the loop alive. Chromium's media suspension can freeze a nominally
-  // playing wallpaper video (paused:false but the clock stops \u2014 occlusion
-  // misdetection is common with transparent Electron windows), so a watchdog
-  // samples currentTime and kicks the element whenever the page is visible
-  // but the clock is frozen, paused, or ended.
-  if (!window.__zcodeBeautify.visBound) {
-    window.__zcodeBeautify.visBound = true;
-    document.addEventListener('visibilitychange', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (!v) return;
-      if (document.hidden) { v.pause(); } else { v.play().catch(function() {}); }
-    });
-    window.addEventListener('focus', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (v) v.play().catch(function() {});
-    });
-    window.addEventListener('pageshow', function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (v) v.play().catch(function() {});
-    });
-  }
-  if (!window.__zcodeBeautify.watchdog) {
-    window.__zcodeBeautify.stallCount = 0;
-    window.__zcodeBeautify.lastClock = -1;
-    window.__zcodeBeautify.watchdog = setInterval(function() {
-      var v = document.getElementById(MARKER + '-video');
-      if (!v) return;
-      var S = window.__zcodeBeautify;
-      if (document.hidden) { S.lastClock = -1; return; }
-      if (v.ended || v.paused) {
-        S.stallCount = 0;
-        v.play().catch(function() {});
-      } else if (!v.paused && v.readyState >= 2 && S.lastClock === v.currentTime) {
-        // nominally playing but the media clock is frozen
-        S.stallCount++;
-        if (S.stallCount >= 2) { v.load(); }
-        v.play().catch(function() {});
-      } else {
-        S.stallCount = 0;
-      }
-      S.lastClock = v.currentTime;
-    }, 2000);
-  }
+  // Playback lifecycle, visibility handling and the stall watchdog are
+  // installed at the TOP of this body (zbInstallLifecycle) so every push \u2014
+  // including the fast paths \u2014 carries the current controller. Nothing to do
+  // here; a second copy would stack event listeners.
 
   // Persist for the panel's self-heal path (best effort; large wallpapers may
   // exceed the localStorage quota, in which case only the CSS is saved).
@@ -4752,6 +4887,30 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
 }
 function buildResetScript(marker = "zcode-beautify", opts = {}) {
   return `(function(){
+  // Playback teardown FIRST: unpause is not enough \u2014 the decoder must be
+  // released and every pending transition callback retired before the layer
+  // is detached. Without this a reset could leave a hidden <video> decoding
+  // (or a late promote resurrecting the wallpaper) after the look is gone.
+  (function(){
+    var wp = document.getElementById(${JSON.stringify(marker)} + '-wallpaper');
+    if (wp) wp.querySelectorAll('video').forEach(function(v){
+      try { v.pause(); } catch (e) {}
+      try { v.removeAttribute('src'); v.load(); } catch (e) {}
+    });
+    var S = window.__zcodeBeautify;
+    if (!S) return;
+    if (S.playCleanup) { try { S.playCleanup(); } catch (e) {} S.playCleanup = null; }
+    S.playVer = null;
+    if (S.watchdog) { clearInterval(S.watchdog); S.watchdog = null; }
+    if (S.transitionTimers) {
+      S.transitionTimers.forEach(function(t){ clearTimeout(t); });
+      S.transitionTimers = [];
+    }
+    S.finishFade = null;
+    S.lastClock = -1;
+    S.stallCount = 0;
+    S.lastLoadAt = 0;
+  })();
   document.getElementById(${JSON.stringify(marker)} + '-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-fade-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-wallpaper')?.remove();
@@ -114808,7 +114967,7 @@ var VERSION, REPO_URL, FORK_URL, AUTHOR, LICENSE;
 var init_version = __esm({
   "dist/version.js"() {
     "use strict";
-    VERSION = "6.5.0";
+    VERSION = "6.5.1";
     REPO_URL = "https://github.com/Logocceai/zcode-beautify";
     FORK_URL = "https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine";
     AUTHOR = "Mc-GrowlR";
@@ -115200,8 +115359,9 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  filter: blur(${config.blur}px);
-  transform: scale(${config.blur > 0 ? 1.04 : 1});
+  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  transform: scale(1.04);` : `filter: none;
+  transform: none;`}
 }
 #zcode-beautify-backdrop {
   position: fixed;
@@ -115251,6 +115411,17 @@ ${rootSelector} { background: transparent !important; }
   mask-position: 0 0, 0 var(--zb-queue-wrap-y), 100% var(--zb-queue-wrap-y);
   mask-repeat: no-repeat;
 }`);
+  if (app.id === "zcode") {
+    const stickyFill = hasWallpaperLayer ? "color-mix(in srgb, var(--color-panel, rgba(24, 24, 27, 0.92)) 80%, #000)" : "var(--color-panel, rgba(24, 24, 27, 0.92))";
+    parts.push(`section[data-testid="workspace-file-tree-panel"] div.sticky:has([data-testid^="workspace-file-tree-row-"]) > div {
+  --zb-filetree-sticky-fill: ${stickyFill};
+  background-color: var(--zb-filetree-sticky-fill) !important;
+  background-image:
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)) !important;
+}`);
+  }
   if (assets && !prismOn) {
     if (config.monet) {
       parts.push(buildVariableOverrides(assets.theme, {
@@ -118274,7 +118445,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '#zb-tabs .zb-tab[data-tab="about"] { margin-top: auto; }',
     '.zb-tab { position: relative; display: flex; align-items: center; gap: 9px; text-align: left; padding: 7px 9px; min-height: 36px;',
       ' border-radius: 8px; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--zb-muted);',
-      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .12s ease, color .12s ease; }',
+      ' font-size: 12.5px; line-height: 1.3; white-space: nowrap; transition: background .16s ease, color .16s ease, border-color .16s ease; }',
     '.zb-tab:hover { background: #202d3a; color: #eef2f6; }',
     '.zb-tab .zb-ico { flex: none; width: 18px; text-align: center; font-size: 16px; line-height: 1; }',
     // Each nav item carries both icon sets: the geometric glyphs suit the new
@@ -118285,26 +118456,42 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-tab[data-active="1"]::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px;',
       ' border-radius: 2px; background: var(--zb-accent); }',
     '#zb-nav-empty { margin: 0; padding: 7px 3px; color: var(--zb-muted); font-size: 11px; }',
-    '#zb-tab-main.zb-pane-in, #zb-tab-look.zb-pane-in, #zb-tab-chat.zb-pane-in, #zb-tab-components.zb-pane-in, #zb-tab-sched.zb-pane-in, #zb-tab-settings.zb-pane-in, #zb-tab-about.zb-pane-in { animation: zb-pane-in 150ms ease; }',
-    '@keyframes zb-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }',
-    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 16px;',
+    // Secondary nav (\u4E8C\u7EA7\u76EE\u5F55): rendered from the active page's own group
+    // titles, moved under whichever primary tab is open. The left rail is the
+    // only indent cue; selected paint reuses the accent token so classic and
+    // new skins both follow their own palette.
+    '#zb-subnav { display: flex; flex-direction: column; gap: 1px; margin: -2px 0 2px 13px; padding: 2px 0 2px 9px;',
+      ' border-left: 1px solid var(--zb-rule); }',
+    '#zb-subnav[hidden] { display: none; }',
+    '.zb-subnav-item { display: block; width: 100%; min-width: 0; padding: 4px 8px; border: 1px solid transparent;',
+      ' border-radius: 6px; background: transparent; color: var(--zb-muted); font-size: 11.5px; line-height: 1.35;',
+      ' text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;',
+      ' transition: background .12s ease, color .12s ease, border-color .12s ease; }',
+    '.zb-subnav-item:hover { background: color-mix(in srgb, var(--zb-accent) 9%, transparent); color: #eef2f6; }',
+    '.zb-subnav-item[data-active="1"] { background: color-mix(in srgb, var(--zb-accent) 14%, transparent);',
+      ' border-color: color-mix(in srgb, var(--zb-accent) 38%, transparent); color: var(--zb-accent); font-weight: 600; }',
+    '#zb-view { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }',
+    '#zb-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 16px;',
       ' display: flex; flex-direction: column; }',
     '#zb-body::-webkit-scrollbar { width: 6px; }',
     '#zb-body::-webkit-scrollbar-thumb { background: #3b4e5f; border-radius: 5px; border: 1px solid #111821; }',
+    '.zb-page { flex: 1; display: flex; flex-direction: column; }',
+    '.zb-page-out { position: absolute; top: 0; left: 0; z-index: 1; overflow: hidden; pointer-events: none; }',
+    '.zb-page-out > .zb-page { position: absolute; }',
     '.zb-page-head { position: relative; flex: none; overflow: hidden; margin: 0 0 16px; padding: 12px 15px 13px;',
       ' border-radius: 11px; border: 1px solid #2c454b; background: linear-gradient(107deg, #1b2c37, #1b3439); }',
     '.zb-page-head::after { content: ""; position: absolute; right: -25px; top: -54px; width: 168px; height: 168px;',
       ' border: 1px solid #3c615d; border-radius: 50%; box-shadow: 0 0 0 15px rgba(141,232,210,.045), 0 0 0 32px rgba(141,232,210,.027);',
       ' pointer-events: none; }',
-    '#zb-page-title, #zb-page-desc { position: relative; z-index: 1; margin: 0; }',
-    '#zb-page-title { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
-    '#zb-page-desc { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
+    '.zb-page-head > :is(h2, p) { position: relative; z-index: 1; margin: 0; }',
+    '.zb-page-head > h2 { color: #f2fbf9; font-size: 23px; font-weight: 700; line-height: 1.2; }',
+    '.zb-page-head > p { margin-top: 5px; color: #b1c7cc; font-size: 11.5px; line-height: 1.55; }',
     '.zb-block { margin-bottom: 16px; }',
     '[id^="zb-tab-"]:not([hidden]) > .zb-block:last-child { margin-bottom: 0; }',
     // Fixed-height window + short page = leftover blank under the last card.
     // Stretch the visible pane's LAST block (and its last card) to fill the
     // column so the card surface runs to the bottom edge instead of raw empty
-    // space. (Blocks sit inside pane divs, not directly under #zb-body \u2014 and
+    // space. (Blocks sit inside pane divs, under .zb-page, and
     // :not([hidden]) keeps display:flex from un-hiding the inactive panes.)
     // Pages taller than the window keep scrolling \u2014 flex-grow only claims
     // leftover space.
@@ -118541,7 +118728,11 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-dd { display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-radius: 7px;',
       ' border: 1px solid #3e5061; background: #141e29; color: inherit; font-size: 12px;',
       ' line-height: 1.4; cursor: pointer; outline: none; flex: 0 1 auto;',
-      ' min-width: min(var(--zb-dd-width, 96px), 100%); transition: border-color .12s ease, background .12s ease; }',
+      // Keep the minimum a concrete length: a percentage in min() is not
+      // counted into the parent flex container's intrinsic width, so .zb-ctrl
+      // sized itself to the button text and let the dropdown + adjacent action
+      // (e.g. \u81EA\u5B9A\u4E49\u2026) overflow the settings row.
+      ' min-width: var(--zb-dd-width, 96px); transition: border-color .12s ease, background .12s ease; }',
     '.zb-dd:hover, .zb-dd:focus-visible, .zb-dd[aria-expanded="true"] { border-color: #72b5a8; background: #1b3136; }',
     '.zb-dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }',
     '.zb-dd-chev { flex: none; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5);',
@@ -118767,6 +118958,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
       ' #zb-side { width: auto; gap: 6px; padding: 8px 10px 5px; border-right: 0; border-bottom: 1px solid var(--zb-rule); overflow: visible; }',
       ' #zb-tabs { flex-direction: row; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }',
       ' #zb-tabs .zb-tab[data-tab="about"] { margin-top: 0; }',
+      ' #zb-subnav { flex: 0 0 100%; flex-direction: row; flex-wrap: wrap; gap: 4px; margin: 0; padding: 2px 0 0 9px; border-left: 0; }',
+      ' .zb-subnav-item { width: auto; max-width: 100%; padding: 4px 9px; }',
       ' .zb-tab { gap: 4px; padding: 5px 7px; min-height: 30px; }',
       ' .zb-tab .zb-ico { width: 13px; font-size: 14px; }',
       ' #zb-body { padding: 12px 10px; }',
@@ -118786,8 +118979,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
       ' .zb-cfg-row .zb-btn { flex: 1 1 90px; }',
     ' }',
     '@media (prefers-reduced-motion: reduce) {',
-      ' #zb-panel .zb-pane-in { animation: none !important; }',
-      ' #zb-panel :is(.zb-tab, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
+      ' #zb-panel :is(.zb-tab, .zb-subnav-item, .zb-collapse-wrap, .zb-sw input), #zb-panel .zb-fold::before, #zb-panel .zb-sw input::after { transition: none; }',
     ' }',
     // While offline the controls hold nothing we could read, so they must not
     // look interactive \u2014 a slider parked mid-track next to a "0px" label reads
@@ -118840,7 +119032,9 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '    </nav>' +
     '    <p id="zb-nav-empty" role="status" hidden>\u6CA1\u6709\u5339\u914D\u7684\u5206\u7C7B</p>' +
     '  </div>' +
+    '  <div id="zb-view">' +
     '  <div id="zb-body">' +
+    '    <div class="zb-page" id="zb-page">' +
     '    <div class="zb-page-head"><h2 id="zb-page-title">\u58C1\u7EB8</h2><p id="zb-page-desc">\u7BA1\u7406\u56FE\u7247\u3001\u52A8\u6001\u58C1\u7EB8\u548C\u6700\u8FD1\u4F7F\u7528\u8BB0\u5F55\u3002</p></div>' +
     '    <div id="zb-tab-main">' +
     '    <div class="zb-block zb-collapsible" id="zb-card-history">' +
@@ -119217,6 +119411,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '          <button type="button" data-panel-style="classic" title="\u7ECF\u5178:\u6539\u7248\u524D\u7684\u84DD\u7D2B\u78E8\u7802\u73BB\u7483\u9762\u677F">\u7ECF\u5178</button>' +
     '          <button type="button" data-panel-style="gpt" title="\u65B0\u7248:\u58A8\u7EFF\u5361\u7247\u5F0F\u9762\u677F">\u65B0\u7248</button>' +
     '        </div></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">\u5C55\u5F00\u4E8C\u7EA7\u76EE\u5F55</span><span class="zb-set-sub">\u70B9\u51FB\u5DE6\u4FA7\u5206\u7C7B\u65F6,\u5728\u8BE5\u5206\u7C7B\u4E0B\u65B9\u5C55\u5F00\u5F53\u524D\u9875\u7684\u5206\u7EC4\u76EE\u5F55;\u5173\u95ED\u540E\u70B9\u51FB\u5206\u7C7B\u53EA\u5207\u6362\u9875\u9762,\u4E0D\u663E\u793A\u4E8C\u7EA7\u76EE\u5F55</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-subnav-expand" checked title="\u5F00\u542F:\u70B9\u51FB\u5206\u7C7B\u5C55\u5F00\u8BE5\u9875\u7684\u5206\u7EC4\u76EE\u5F55;\u5173\u95ED:\u4E8C\u7EA7\u76EE\u5F55\u4E0D\u518D\u5C55\u5F00"></label></div>' +
     '      </div>' +
     '    </div>' +
     '    <div class="zb-block" id="zb-card-config">' +
@@ -119372,6 +119568,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '      </div>' +
     '    </div>' +
     '    </div>' +
+    '  </div>' +
+    '  </div>' +
     '  </div>' +
     '  </div>' +
     '  <div id="zb-footer"><div id="zb-status" role="status"></div><span class="zb-shortcut"><kbd>Alt+B</kbd>\u5207\u6362\u9762\u677F</span></div>' +
@@ -121507,7 +121705,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     var card = $('zb-card-images'), list = $('zb-lib-images');
     if (!card || !list) return;
     var pane = $('zb-tab-main');
-    if (pane && pane.hidden) return;
+    if (pane && (pane.hidden || activeTab !== 'main')) return;
     var cs = getComputedStyle(card);
     var chromeY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
       + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
@@ -122512,7 +122710,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   var zbLibDirty = true;
   function markLibDirty() {
     zbLibDirty = true;
-    if (!$('zb-tab-main').hidden) { reloadMainLists(); }
+    if (activeTab === 'main') reloadMainLists();
   }
   function reloadMainLists() {
     zbLibDirty = false;
@@ -122535,30 +122733,86 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     about: '\u67E5\u770B\u7248\u672C\u3001\u9879\u76EE\u6765\u6E90\u548C\u670D\u52A1\u72B6\u6001\u3002'
   };
   var activeTab = 'main';
-  function switchTab(name) {
+  var zbStopPageMotion = null;
+  function zbReducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  function zbAnimatePageChange(pane, body) {
+    var page = $('zb-page');
+    var view = $('zb-view');
+    if (typeof page.animate !== 'function' || !body.clientHeight || root.getAttribute('data-offline') === '1') return false;
+    var viewport = view.getBoundingClientRect();
+    var bounds = page.getBoundingClientRect();
+    var layer = document.createElement('div');
+    layer.className = 'zb-page-out';
+    layer.setAttribute('inert', '');
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.width = body.clientWidth + 'px';
+    layer.style.height = body.clientHeight + 'px';
+    var outgoing = document.createElement('div');
+    outgoing.className = 'zb-page';
+    outgoing.style.left = (bounds.left - viewport.left) + 'px';
+    outgoing.style.top = (bounds.top - viewport.top) + 'px';
+    outgoing.style.width = bounds.width + 'px';
+    outgoing.style.height = bounds.height + 'px';
+    var title = page.firstElementChild.cloneNode(true);
+    title.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
+    var nextPane = pane.nextSibling;
+    outgoing.appendChild(title);
+    layer.appendChild(outgoing);
+    view.appendChild(layer);
+    // Reuse the live pane so thumbnails and form controls keep their state.
+    outgoing.appendChild(pane);
+    var reduced = zbReducedMotion();
+    var timing = { duration: reduced ? 110 : 180, easing: 'ease-in-out', fill: 'both' };
+    var exit = layer.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    var frames = reduced
+      ? [{ opacity: .35 }, { opacity: 1 }]
+      : [{ opacity: .35, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }];
+    var enter = page.animate(frames, timing);
+    zbStopPageMotion = function () {
+      exit.onfinish = null;
+      exit.cancel();
+      enter.cancel();
+      pane.hidden = true;
+      page.insertBefore(pane, nextPane);
+      layer.remove();
+      zbStopPageMotion = null;
+    };
+    exit.onfinish = zbStopPageMotion;
+    return true;
+  }
+  function switchTab(name, animate) {
     if (ZB_TABS.indexOf(name) < 0) name = 'main';
+    var tabChanged = activeTab !== name;
+    if (tabChanged) {
+      if (zbStopPageMotion) zbStopPageMotion();
+      var body = $('zb-body');
+      var previous = $('zb-tab-' + activeTab);
+      if (!animate || !zbAnimatePageChange(previous, body)) previous.hidden = true;
+      if (zbSubnavPadBase !== null) {
+        body.style.paddingBottom = '';
+        zbSubnavPadBase = null;
+        zbSubnavPadExtra = 0;
+      }
+      zbSubnavActiveKey = null;
+      activeTab = name;
+      $('zb-tab-' + name).hidden = false;
+    }
     for (var i = 0; i < navTabs.length; i++) {
       var tab = navTabs[i];
       var selected = ZB_TABS[i] === name;
       tab.setAttribute('data-active', selected ? '1' : '0');
       if (selected) {
         tab.setAttribute('aria-current', 'page');
-        $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
+        if (tabChanged) $('zb-page-title').textContent = tab.querySelector('.zb-tab-label').textContent;
       } else tab.removeAttribute('aria-current');
     }
-    $('zb-page-desc').textContent = pageDescriptions[name];
-    if (activeTab !== name) $('zb-body').scrollTop = 0;
-    activeTab = name;
-    var pane = null;
-    for (var p = 0; p < ZB_TABS.length; p++) {
-      var el = $('zb-tab-' + ZB_TABS[p]);
-      el.hidden = ZB_TABS[p] !== name;
-      if (ZB_TABS[p] === name) pane = el;
+    if (tabChanged) {
+      $('zb-page-desc').textContent = pageDescriptions[name];
+      body.scrollTop = 0;
     }
-    // Silk: a short fade-and-rise so the pane change reads as one motion.
-    pane.classList.remove('zb-pane-in');
-    void pane.offsetWidth;
-    pane.classList.add('zb-pane-in');
+    zbSyncSubnav(name, animate && tabChanged);
     try { localStorage.setItem('zcode-beautify:tab', name); } catch (e) {}
     // Coming back to \u58C1\u7EB8: the pane was display:none (no measurable heights),
     // so re-fill the images list now that it renders again.
@@ -122570,9 +122824,262 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
       if (zbLibDirty) reloadMainLists();
     }
   }
+
+  // --- secondary navigation (\u4E8C\u7EA7\u76EE\u5F55) --------------------------------------
+  // The directory is derived from the page itself: every visible direct
+  // .zb-block with a .zb-block-title becomes one entry, in DOM order. Blocks
+  // use their own id as the stable key; the rest get a persistent
+  // data-zb-nav-key attribute. No title is hardcoded here, so a rename, a
+  // reorder or hiding the group is reflected on the next build.
+  var zbSubnavEl = null;
+  var zbSubnavActiveKey = null;
+  var zbSubnavTargets = Object.create(null);
+  var zbSubnavSeq = 0;
+  var zbSubnavSyncTimer = null;
+  var zbSubnavMotion = null;
+  // Bottom padding grows on demand when a last-section entry cannot reach the
+  // top of the scroll pane; otherwise the list simply ends too early.
+  var zbSubnavPadBase = null;
+  var zbSubnavPadExtra = 0;
+  var SUBNAV_EXPAND_KEY = 'zcode-beautify:subnav-expand';
+  var zbSubnavExpand = true;
+
+  function zbSubnavTabEl(name) {
+    for (var i = 0; i < navTabs.length; i++) {
+      if (navTabs[i].getAttribute('data-tab') === name) return navTabs[i];
+    }
+    return null;
+  }
+  function zbSubnavTitle(block) {
+    return block.querySelector(':scope > .zb-block-title') || block.querySelector('.zb-block-title');
+  }
+  function zbSubnavVisible(block) {
+    if (!block || block.hidden) return false;
+    var cs = null;
+    try { cs = window.getComputedStyle(block); } catch (e) {}
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    var title = zbSubnavTitle(block);
+    if (!title || title.hidden) return false;
+    try { cs = window.getComputedStyle(title); } catch (e) { cs = null; }
+    return !(cs && (cs.display === 'none' || cs.visibility === 'hidden'));
+  }
+  function zbSubnavGroupKey(block) {
+    if (block.id) return block.id;
+    var key = block.getAttribute('data-zb-nav-key');
+    if (!key) {
+      key = 'zb-group-' + (++zbSubnavSeq);
+      block.setAttribute('data-zb-nav-key', key);
+    }
+    return key;
+  }
+  function zbSubnavLabel(block) {
+    var title = zbSubnavTitle(block);
+    if (!title) return '';
+    var clone = title.cloneNode(true);
+    var junk = clone.querySelectorAll('button, .zb-fold, .zb-fold-txt, .zb-act, .zb-ico');
+    for (var i = 0; i < junk.length; i++) {
+      if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
+    }
+    return (clone.textContent || '').replace(/s+/g, ' ').trim();
+  }
+  function zbSyncSubnav(name, animate) {
+    if (!name) name = activeTab;
+    var pane = $('zb-tab-' + name);
+    var tab = zbSubnavTabEl(name);
+    var entries = [];
+    zbSubnavTargets = Object.create(null);
+    if (pane) {
+      var kids = pane.children;
+      for (var i = 0; i < kids.length; i++) {
+        var block = kids[i];
+        if (!block.classList || !block.classList.contains('zb-block')) continue;
+        if (!zbSubnavVisible(block)) continue;
+        var label = zbSubnavLabel(block);
+        if (!label) continue;
+        var key = zbSubnavGroupKey(block);
+        zbSubnavTargets[key] = block;
+        entries.push({ key: key, label: label });
+      }
+    }
+    if (!entries.length) {
+      if (zbSubnavEl) {
+        zbSubnavEl.textContent = '';
+        zbSubnavEl.hidden = true;
+      }
+      return;
+    }
+    if (!zbSubnavEl) {
+      zbSubnavEl = document.createElement('div');
+      zbSubnavEl.id = 'zb-subnav';
+      zbSubnavEl.hidden = true;
+      zbSubnavEl.setAttribute('role', 'navigation');
+    }
+    var tabLabel = tab ? (tab.querySelector('.zb-tab-label') || tab).textContent.trim() : name;
+    zbSubnavEl.setAttribute('aria-label', tabLabel + '\u5206\u7EC4');
+    var buttons = new Map(Array.from(zbSubnavEl.children, function (btn) {
+      return [btn.getAttribute('data-zb-target'), btn];
+    }));
+    for (var j = 0; j < entries.length; j++) {
+      var entry = entries[j];
+      var btn = buttons.get(entry.key);
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'zb-subnav-item';
+        btn.setAttribute('data-zb-target', entry.key);
+      }
+      if (btn.textContent !== entry.label) {
+        btn.textContent = entry.label;
+        btn.title = entry.label;
+      }
+      if (entry.key === zbSubnavActiveKey) {
+        btn.setAttribute('data-active', '1');
+        btn.setAttribute('aria-current', 'location');
+      } else {
+        btn.removeAttribute('data-active');
+        btn.removeAttribute('aria-current');
+      }
+      var atIndex = zbSubnavEl.children[j];
+      if (btn !== atIndex) zbSubnavEl.insertBefore(btn, atIndex || null);
+      buttons.delete(entry.key);
+    }
+    buttons.forEach(function (btn) { btn.remove(); });
+    var moved = tab && zbSubnavEl.previousElementSibling !== tab;
+    var wasHidden = zbSubnavEl.hidden;
+    if (moved) tab.insertAdjacentElement('afterend', zbSubnavEl);
+    zbSubnavEl.hidden = !zbSubnavExpand || !!($('zb-nav-search').value || '').trim();
+    if (animate && (moved || wasHidden) && !zbSubnavEl.hidden && typeof zbSubnavEl.animate === 'function') {
+      if (zbSubnavMotion) zbSubnavMotion.cancel();
+      var reduced = zbReducedMotion();
+      var frames = reduced
+        ? [{ opacity: .55 }, { opacity: 1 }]
+        : [{ opacity: .55, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'translateY(0)' }];
+      zbSubnavMotion = zbSubnavEl.animate(frames, { duration: reduced ? 110 : 160, easing: 'ease-out' });
+    }
+  }
+  function zbSubnavExpandPref() {
+    try { return localStorage.getItem(SUBNAV_EXPAND_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function zbApplySubnavExpand(on, persist) {
+    zbSubnavExpand = on !== false;
+    var cb = $('zb-subnav-expand');
+    if (cb) cb.checked = zbSubnavExpand;
+    if (persist) {
+      try { localStorage.setItem(SUBNAV_EXPAND_KEY, zbSubnavExpand ? '1' : '0'); } catch (e) {}
+    }
+    if (zbSubnavEl) {
+      if (!zbSubnavExpand) zbSubnavEl.hidden = true;
+      else if (activeTab) zbSyncSubnav(activeTab, persist);
+    }
+  }
+  function zbSubnavJump(btn) {
+    var key = btn.getAttribute('data-zb-target');
+    var target = key ? zbSubnavTargets[key] : null;
+    if (!target) return;
+    if (zbStopPageMotion) zbStopPageMotion();
+    var body = $('zb-body');
+    var br = body.getBoundingClientRect();
+    var tr = target.getBoundingClientRect();
+    var wanted = body.scrollTop + (tr.top - br.top);
+    var max = body.scrollHeight - body.clientHeight;
+    if (max >= 0 && wanted > max + 1) {
+      // A group near the end has too little content beneath it to sit at the
+      // top. Grow only this pane's bottom padding by the missing distance so
+      // the heading can land fully at the top; switching tabs drops it.
+      if (zbSubnavPadBase === null) {
+        var base = 0;
+        try { base = parseFloat(window.getComputedStyle(body).paddingBottom) || 0; } catch (e) {}
+        zbSubnavPadBase = base;
+      }
+      var extra = wanted - max + 2;
+      if (extra > zbSubnavPadExtra) {
+        zbSubnavPadExtra = extra;
+        body.style.paddingBottom = (zbSubnavPadBase + extra) + 'px';
+        br = body.getBoundingClientRect();
+      }
+    }
+    // Only the right pane scrolls; the sidebar keeps its own scroll position.
+    var top = Math.max(0, body.scrollTop + (target.getBoundingClientRect().top - br.top));
+    if (!zbReducedMotion() && typeof body.scrollTo === 'function') body.scrollTo({ top: top, behavior: 'smooth' });
+    else body.scrollTop = top;
+    zbSubnavActiveKey = key;
+    var items = zbSubnavEl ? zbSubnavEl.querySelectorAll('.zb-subnav-item') : [];
+    for (var i = 0; i < items.length; i++) {
+      var on = items[i] === btn;
+      items[i].setAttribute('data-active', on ? '1' : '0');
+      if (on) items[i].setAttribute('aria-current', 'location');
+      else items[i].removeAttribute('aria-current');
+    }
+  }
+  function zbSubnavNodeHits(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.classList && (node.classList.contains('zb-block') || node.classList.contains('zb-block-title'))) return true;
+    return !!(node.querySelector && (node.querySelector('.zb-block') || node.querySelector('.zb-block-title')));
+  }
+  function zbSubnavMutations(muts) {
+    var pane = $('zb-tab-' + activeTab);
+    if (!pane) return;
+    var hit = false;
+    for (var i = 0; i < muts.length && !hit; i++) {
+      var m = muts[i], t = m.target;
+      if (!t || !pane.contains(t)) continue;
+      if (m.type === 'attributes') {
+        if (t.nodeType === 1 && t.classList &&
+            (t.classList.contains('zb-block') || t.classList.contains('zb-block-title'))) hit = true;
+      } else if (m.type === 'characterData') {
+        var p = t.parentElement;
+        if (p && p.closest('.zb-block-title')) hit = true;
+      } else {
+        if (t.nodeType === 1 && (t.matches('.zb-block-title') || t.closest('.zb-block-title'))) hit = true;
+        var nodes = (m.addedNodes && m.addedNodes.length) ? m.addedNodes : m.removedNodes;
+        for (var n = 0; nodes && n < nodes.length && !hit; n++) {
+          if (zbSubnavNodeHits(nodes[n])) hit = true;
+        }
+      }
+    }
+    if (!hit) return;
+    clearTimeout(zbSubnavSyncTimer);
+    zbSubnavSyncTimer = setTimeout(function () { zbSyncSubnav(activeTab); }, 80);
+  }
+  (function zbObserveSubnav() {
+    if (typeof MutationObserver !== 'function') return;
+    for (var i = 0; i < ZB_TABS.length; i++) {
+      var pane = $('zb-tab-' + ZB_TABS[i]);
+      if (!pane) continue;
+      new MutationObserver(zbSubnavMutations).observe(pane, {
+        childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['hidden', 'class', 'style']
+      });
+    }
+  })();
+  zbApplySubnavExpand(zbSubnavExpandPref(), false);
+  var zbSubnavExpandToggle = $('zb-subnav-expand');
+  if (zbSubnavExpandToggle) {
+    zbSubnavExpandToggle.addEventListener('change', function () {
+      zbApplySubnavExpand(this.checked, true);
+      status(this.checked ? '\u5DF2\u5F00\u542F\u4E8C\u7EA7\u76EE\u5F55' : '\u5DF2\u5173\u95ED\u4E8C\u7EA7\u76EE\u5F55');
+    });
+  }
+  // Other windows share this localStorage area too. Route through the live
+  // generation, like the panel-skin preference above.
+  window.__zbApplySubnavExpand = zbApplySubnavExpand;
+  if (!window.__zbSubnavExpandBound) {
+    window.__zbSubnavExpandBound = true;
+    window.addEventListener('storage', function (e) {
+      if (e.key === SUBNAV_EXPAND_KEY && typeof window.__zbApplySubnavExpand === 'function') {
+        window.__zbApplySubnavExpand(e.newValue !== '0', false);
+      }
+    });
+  }
+
   $('zb-tabs').addEventListener('click', function (e) {
+    var sub = e.target && e.target.closest ? e.target.closest('.zb-subnav-item') : null;
+    if (sub) {
+      zbSubnavJump(sub);
+      return;
+    }
     var b = e.target && e.target.closest ? e.target.closest('.zb-tab') : null;
-    if (b) switchTab(b.getAttribute('data-tab'));
+    if (b) switchTab(b.getAttribute('data-tab'), true);
   });
   function activateSavedTab() {
     var saved = 'main';
@@ -122594,6 +123101,12 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
       found = found || matches;
     });
     $('zb-nav-empty').hidden = found;
+    // The directory belongs to the open page, not to the category filter:
+    // hide it while filtering and rebuild it when the query is cleared.
+    if (zbSubnavEl) {
+      if (q) zbSubnavEl.hidden = true;
+      else zbSyncSubnav(activeTab, true);
+    }
   });
 
   // --- \u5173\u4E8E page: plugin identity + live serve status -------------------------
@@ -122995,6 +123508,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         if (!rotStateTimer) { pollRotState(); rotStateTimer = zbEvery(pollRotState, 1000); }
       });
     } else {
+      if (zbStopPageMotion) zbStopPageMotion();
+      if (zbSubnavMotion) { zbSubnavMotion.cancel(); zbSubnavMotion = null; }
       hideHoverPreview(); // thumbnails vanish under the closed panel
       if (root.getAttribute('data-offline') !== '1') beat(false);
       if (rotStateTimer) { clearInterval(rotStateTimer); rotStateTimer = null; }

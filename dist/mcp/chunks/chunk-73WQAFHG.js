@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   normalizeBubbleLook
-} from "./chunk-VNKHGGEA.js";
+} from "./chunk-5BOTHPHD.js";
 import {
   CdpConnection,
   buildBootstrapScript,
@@ -10,14 +10,14 @@ import {
   isUpdaterTarget,
   listTargets,
   pickRendererTargets
-} from "./chunk-2A32HBUZ.js";
+} from "./chunk-AJ527SBV.js";
 import {
   buildPrismCss,
   normalizePrism
-} from "./chunk-UT22KWFD.js";
+} from "./chunk-BKUCR74S.js";
 import {
   dataDir
-} from "./chunk-HYEAXDTU.js";
+} from "./chunk-IGWCCRZJ.js";
 import {
   target
 } from "./chunk-JA44KXVF.js";
@@ -103275,8 +103275,9 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  filter: blur(${config.blur}px);
-  transform: scale(${config.blur > 0 ? 1.04 : 1});
+  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  transform: scale(1.04);` : `filter: none;
+  transform: none;`}
 }
 #zcode-beautify-backdrop {
   position: fixed;
@@ -103326,6 +103327,17 @@ ${rootSelector} { background: transparent !important; }
   mask-position: 0 0, 0 var(--zb-queue-wrap-y), 100% var(--zb-queue-wrap-y);
   mask-repeat: no-repeat;
 }`);
+  if (app.id === "zcode") {
+    const stickyFill = hasWallpaperLayer ? "color-mix(in srgb, var(--color-panel, rgba(24, 24, 27, 0.92)) 80%, #000)" : "var(--color-panel, rgba(24, 24, 27, 0.92))";
+    parts.push(`section[data-testid="workspace-file-tree-panel"] div.sticky:has([data-testid^="workspace-file-tree-row-"]) > div {
+  --zb-filetree-sticky-fill: ${stickyFill};
+  background-color: var(--zb-filetree-sticky-fill) !important;
+  background-image:
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)),
+    linear-gradient(var(--zb-filetree-sticky-fill), var(--zb-filetree-sticky-fill)) !important;
+}`);
+  }
   if (assets && !prismOn) {
     if (config.monet) {
       parts.push(buildVariableOverrides(assets.theme, {
