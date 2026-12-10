@@ -1549,6 +1549,9 @@ export function buildPanelScript(
   function preview() {
     var w = wallpaperEl(); if (!w) return;
     var b = Number($('zb-blur').value), d = Number($('zb-dim').value), sd = Number($('zb-sidebar-dim').value);
+    // 视频壁纸逐帧重绘：整层 filter 会让每一帧都重跑一次全屏离屏模糊（实测 45 → 13~16 fps）。
+    // 服务端对视频壁纸同样忽略 blur，这里保持一致，滑块只对静态壁纸生效。
+    if (w.querySelector('video')) b = 0;
     w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
     w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
     document.documentElement.style.setProperty('--zcode-beautify-dim', String(d / 100));

@@ -33,6 +33,20 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const css8 = buildPayload({ ...DEFAULT_CONFIG, port: 9222, blur: 8 }).css;
   check("blur 8 keeps the real filter", css8.includes("filter: blur(8px)"));
   check("blur 8 keeps the 1.04 upscale", css8.includes("transform: scale(1.04)"));
+
+  // A live video repaints the layer on every decoded frame, so a layer filter
+  // re-runs a full-screen offscreen blur per frame (measured 45 → 13-16 fps on
+  // an iGPU): video wallpapers ignore `blur` and keep only the dim scrim.
+  const vidCfg = { ...DEFAULT_CONFIG, port: 9222, blur: 8, sceneVideoUrl: "http://127.0.0.1:9223/media/scene/loop.mp4" };
+  const vidCss = buildPayload(vidCfg).css;
+  const vidBlock = vidCss.match(/#zcode-beautify-wallpaper \{([\s\S]*?)\}/)?.[1] ?? "";
+  check("video wallpaper ignores blur (no per-frame filter pass)", /filter:\s*none/.test(vidBlock), vidBlock.replace(/\s+/g, " ").slice(0, 80));
+  check("video wallpaper emits no blur() at all", !vidBlock.includes("blur("));
+  check("video wallpaper keeps the dim scrim", vidCss.includes("#zcode-beautify-wallpaper::after"));
+  // A hidden video paints nothing, so the stored blur must come back as soon as
+  // the wallpaper is switched off.
+  const vidHidden = buildPayload({ ...vidCfg, wallpaperVisible: false }).css;
+  check("blur returns when the video wallpaper is hidden", vidHidden.includes("filter: blur(8px)"));
 }
 
 // --- part B: lifecycle behaviour in jsdom ------------------------------------
