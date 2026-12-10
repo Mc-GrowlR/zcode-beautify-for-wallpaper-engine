@@ -114967,7 +114967,7 @@ var VERSION, REPO_URL, FORK_URL, AUTHOR, LICENSE;
 var init_version = __esm({
   "dist/version.js"() {
     "use strict";
-    VERSION = "6.5.1";
+    VERSION = "6.5.2";
     REPO_URL = "https://github.com/Logocceai/zcode-beautify";
     FORK_URL = "https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine";
     AUTHOR = "Mc-GrowlR";
@@ -115348,6 +115348,8 @@ function buildPayload(config, assets, mediaToken2 = "") {
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
   const position = `${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`;
+  const liveVideo = Boolean(config.wallpaperVisible && config.sceneVideoUrl);
+  const blurPx = liveVideo ? 0 : Math.max(0, Math.round(config.blur || 0));
   const rootSelector = app.tokens === "wb" ? "html, body, #root" : "html, body";
   parts.push(`
 ${rootSelector} { background: transparent !important; }
@@ -115359,7 +115361,7 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  ${blurPx > 0 ? `filter: blur(${blurPx}px);
   transform: scale(1.04);` : `filter: none;
   transform: none;`}
 }
@@ -119822,6 +119824,9 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   function preview() {
     var w = wallpaperEl(); if (!w) return;
     var b = Number($('zb-blur').value), d = Number($('zb-dim').value), sd = Number($('zb-sidebar-dim').value);
+    // \u89C6\u9891\u58C1\u7EB8\u9010\u5E27\u91CD\u7ED8\uFF1A\u6574\u5C42 filter \u4F1A\u8BA9\u6BCF\u4E00\u5E27\u90FD\u91CD\u8DD1\u4E00\u6B21\u5168\u5C4F\u79BB\u5C4F\u6A21\u7CCA\uFF08\u5B9E\u6D4B 45 \u2192 13~16 fps\uFF09\u3002
+    // \u670D\u52A1\u7AEF\u5BF9\u89C6\u9891\u58C1\u7EB8\u540C\u6837\u5FFD\u7565 blur\uFF0C\u8FD9\u91CC\u4FDD\u6301\u4E00\u81F4\uFF0C\u6ED1\u5757\u53EA\u5BF9\u9759\u6001\u58C1\u7EB8\u751F\u6548\u3002
+    if (w.querySelector('video')) b = 0;
     w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
     w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
     document.documentElement.style.setProperty('--zcode-beautify-dim', String(d / 100));

@@ -686,6 +686,16 @@ export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, m
   const focusY = config.fit === "smart" ? (assets?.focus.y ?? 0.5) : 0.5;
   const position = `${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`;
 
+  // A live video repaints the wallpaper layer on every decoded frame, so a CSS
+  // filter on that layer re-runs a full-screen offscreen blur pass per frame.
+  // Measured on an integrated GPU (Intel UHD 770, 1920x1032 window, 1080p30
+  // source): blur(6px) over the video drops the app from 45 fps to 13-16 fps
+  // (p95 34ms → 150-220ms), and neither moving the filter onto the <video>,
+  // nor adding will-change, nor pre-scaling the layer to 50%/25% recovers it —
+  // the pass rasterises at device scale. Video wallpapers therefore ignore
+  // `blur` and keep the dim scrim, which is a plain alpha blend.
+  const liveVideo = Boolean(config.wallpaperVisible && config.sceneVideoUrl);
+  const blurPx = liveVideo ? 0 : Math.max(0, Math.round(config.blur || 0));
   // WorkBuddy paints its window on #root; clearing html/body alone leaves an
   // opaque sheet in front of the wallpaper layer.
   const rootSelector = app.tokens === "wb" ? "html, body, #root" : "html, body";
@@ -699,11 +709,11 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0
+  ${blurPx > 0
     // `filter: blur(0px)` is NOT free: any filter forces the wallpaper layer
     // (and a <video> inside it) through an offscreen filter pass every frame.
     // With blur off, `none` lets the video composite directly.
-    ? `filter: blur(${config.blur}px);\n  transform: scale(1.04);`
+    ? `filter: blur(${blurPx}px);\n  transform: scale(1.04);`
     : `filter: none;\n  transform: none;`}
 }
 #zcode-beautify-backdrop {

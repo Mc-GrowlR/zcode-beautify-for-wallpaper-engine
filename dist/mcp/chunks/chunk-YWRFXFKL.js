@@ -17,7 +17,7 @@ import {
 } from "./chunk-BKUCR74S.js";
 import {
   dataDir
-} from "./chunk-IGWCCRZJ.js";
+} from "./chunk-WCNQY6IP.js";
 import {
   target
 } from "./chunk-JA44KXVF.js";
@@ -103264,6 +103264,8 @@ function buildPayload(config, assets, mediaToken = "") {
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
   const position = `${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`;
+  const liveVideo = Boolean(config.wallpaperVisible && config.sceneVideoUrl);
+  const blurPx = liveVideo ? 0 : Math.max(0, Math.round(config.blur || 0));
   const rootSelector = app.tokens === "wb" ? "html, body, #root" : "html, body";
   parts.push(`
 ${rootSelector} { background: transparent !important; }
@@ -103275,7 +103277,7 @@ ${rootSelector} { background: transparent !important; }
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  ${blurPx > 0 ? `filter: blur(${blurPx}px);
   transform: scale(1.04);` : `filter: none;
   transform: none;`}
 }
