@@ -826,6 +826,50 @@ export function buildPanelScript(
     '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-vol" class="zb-set-name">视频音量</label><span class="zb-set-sub">适用于保留音轨的视频，0 为静音</span></div>' +
     '        <input type="range" id="zb-vol" min="0" max="100" step="1" value="0"><span class="zb-val"><span id="zb-vol-val">0</span>%</span></div>' +
     '      </div>' +
+    '      <div class="zb-card" id="zb-render-card">' +
+    '      <h3 class="zb-sub-title zb-card-heading">动态壁纸渲染</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">渲染引擎</span><span class="zb-set-sub">原生视频最稳定；WebGL2 为试验特性，出现异常会自动恢复原生</span></div>' +
+    '        <select id="zb-render-engine" title="动态壁纸渲染方式:原生视频(默认) / 自动(仅已验证设备) / WebGL2 试验">' +
+    '          <option value="native">原生</option>' +
+    '          <option value="auto">自动</option>' +
+    '          <option value="webgl2">WebGL2（试验）</option>' +
+    '        </select></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">画质预设</span><span class="zb-set-sub">画质优先=100% 不限帧；均衡=75% 不限帧；节能=50% 且 ≤30fps</span></div>' +
+    '        <select id="zb-render-preset" title="WebGL2 渲染预设；手动改精度或帧率会转为自定义">' +
+    '          <option value="quality">画质优先</option>' +
+    '          <option value="balanced">均衡</option>' +
+    '          <option value="eco">节能</option>' +
+    '          <option value="custom">自定义</option>' +
+    '        </select></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">渲染精度</span><span class="zb-set-sub">工作纹理相对窗口像素的比例，越低越省电</span></div>' +
+    '        <select id="zb-render-scale" title="WebGL2 工作纹理精度:100% / 75% / 50%">' +
+    '          <option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option>' +
+    '        </select></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">最高帧率</span><span class="zb-set-sub">只限制绘制频率，不降低视频解码帧率</span></div>' +
+    '        <select id="zb-render-fps" title="WebGL2 绘制上限:不限 / 60 / 30 / 24 fps">' +
+    '          <option value="0">不限</option><option value="60">60</option><option value="30">30</option><option value="24">24</option>' +
+    '        </select></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">实际状态</span><span class="zb-set-sub" id="zb-render-state">原生播放</span></div>' +
+    '        <button class="zb-btn" id="zb-render-native" title="立即在本窗口恢复原生视频；引擎设置也会保存为原生">恢复原生</button></div>' +
+    '      </div>' +
+    '      <div class="zb-card" id="zb-fx-card">' +
+    '      <h3 class="zb-sub-title zb-card-heading">互动粒子</h3>' +
+    '      <div class="zb-set"><div class="zb-set-main"><label for="zb-fx-on" class="zb-set-name">启用互动粒子</label><span class="zb-set-sub">Rust WebAssembly 在 Worker 中计算；关闭时不加载 WASM、不启动 Worker</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-fx-on"></label></div>' +
+    '      <div id="zb-fx-body" hidden>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">粒子数量</span><span class="zb-set-sub">100–20000；数量变化会重建计算内核，但不会重载视频</span></div>' +
+    '        <div class="zb-ctrl"><input type="number" id="zb-fx-count" min="100" max="20000" step="100" aria-label="粒子数量"></div></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">计算后端</span><span class="zb-set-sub">自动优先 SIMD WASM，失败回标量 WASM，再失败回 JS Worker；也可强制指定</span></div>' +
+    '        <select id="zb-fx-backend" title="粒子计算后端">' +
+    '          <option value="auto">自动 (SIMD→标量→JS)</option>' +
+    '          <option value="wasm">WASM (SIMD→标量)</option>' +
+    '          <option value="js">JS Worker</option>' +
+    '        </select></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">诊断</span><span class="zb-set-sub">低频显示计算耗时、往返耗时、步数与降级原因</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-fx-debug"></label></div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">实际状态</span><span class="zb-set-sub" id="zb-fx-state">未启用</span></div></div>' +
+    '      </div>' +
+    '      </div>' +
     '      <div class="zb-card">' +
     '      <h3 class="zb-sub-title zb-card-heading">界面与动效</h3>' +
     '      <div class="zb-set"><div class="zb-set-main"><label for="zb-monet" class="zb-set-name">莫奈取色</label><span class="zb-set-sub">从壁纸提取界面配色</span></div>' +
@@ -1151,6 +1195,8 @@ export function buildPanelScript(
     '        <button class="zb-btn" id="zb-cfg-import" title="从导出的 JSON 文件恢复配置">⬆ 导入</button>' +
     '        <input type="file" id="zb-cfg-file" accept="application/json,.json" hidden>' +
     '      </div>' +
+    '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">WASM 混合渲染</span><span class="zb-set-sub">总开关（默认开启）。关闭后强制原生视频、不启动 Worker、不加载 WASM；外观与粒子设置会保留，重新打开后恢复</span></div>' +
+    '        <label class="zb-sw"><input type="checkbox" id="zb-hybrid-render" checked title="总开关:关闭=强制原生,不加载 WASM/不启动 Worker"></label></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">启动屏时隐藏壁纸与面板</span><span class="zb-set-sub">ZCode 启动屏(加载页)期间不显示壁纸与美化面板,主界面就绪后再出现</span></div>' +
     '        <label class="zb-sw"><input type="checkbox" id="zb-startup-clean"></label></div>' +
     '      <div class="zb-set"><div class="zb-set-main"><span class="zb-set-name">ZCode 更新界面显示壁纸</span><span class="zb-set-sub">下载/安装更新的进度窗口默认不显示壁纸;勾选后更新窗口显示壁纸(仅壁纸,不显示美化面板)</span></div>' +
@@ -1549,8 +1595,31 @@ export function buildPanelScript(
   function preview() {
     var w = wallpaperEl(); if (!w) return;
     var b = Number($('zb-blur').value), d = Number($('zb-dim').value), sd = Number($('zb-sidebar-dim').value);
-    w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
-    w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
+    var s = renderCtlState();
+    // While the WebGL canvas owns the picture, a layer filter would blur the
+    // ALREADY blurred canvas (double blur). Clear any inline filter left by an
+    // older preview and hand the new radius to the shaders instead — a redraw
+    // from the preserved texture, never a re-upload or a new decode.
+    if (s && s.active && !s.manualNative) {
+      w.style.filter = '';
+      w.style.transform = '';
+      var R = renderCtl();
+      if (R) {
+        try {
+          R.configure({
+            allow: b > 0,
+            engine: 'webgl2',
+            code: b > 0 ? '' : 'no-blur',
+            blurPx: b,
+            scale: Number($('zb-render-scale').value) || 0.75,
+            maxFps: Number($('zb-render-fps').value) || 0
+          });
+        } catch (e) {}
+      }
+    } else {
+      w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
+      w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
+    }
     document.documentElement.style.setProperty('--zcode-beautify-dim', String(d / 100));
     // 侧边栏压暗: the scrim rule only exists server-side once the value > 0,
     // so the first notch appears after the push lands; adjustments preview live.
@@ -1574,6 +1643,263 @@ export function buildPanelScript(
       }, function (d) { status(d && d.windows > 0 ? '已应用 applied' : '已保存(ZCode 未连接)'); });
     }, 300);
   }
+
+  // --- 动态壁纸渲染 (WebGL2 试验) -------------------------------------------
+  // Server config = the persisted choice; the actual mode/fallback reason is
+  // read from the injected renderer in THIS window (panel and engine share the
+  // renderer). Every push carries the full object; manual scale/fps edits are
+  // mirrored to preset "custom" locally, and the serve normalizer enforces the
+  // same rule. A save failure restores the last server-known values.
+  var RENDER_PRESET_VALUES = { quality: { scale: 1, maxFps: 0 }, balanced: { scale: 0.75, maxFps: 0 }, eco: { scale: 0.5, maxFps: 30 } };
+  var renderPushTimer = null;
+  var renderPushSeq = 0;
+  var renderLocalUntil = 0;
+  var lastRenderCfg = { engine: 'native', scale: 0.75, maxFps: 0, preset: 'balanced' };
+  function renderCtl() {
+    try { return (window.__zcodeBeautify && window.__zcodeBeautify.wallpaperRender) || null; } catch (e) { return null; }
+  }
+  function renderCtlState() {
+    var R = renderCtl();
+    try { return R && R.state ? R.state() : null; } catch (e) { return null; }
+  }
+  function renderStateText() {
+    var s = renderCtlState();
+    if (!s) return lastRenderCfg.engine === 'native' ? '原生播放' : '原生播放（渲染器尚未就绪）';
+    if (s.active) {
+      var fpsTxt = s.drawFps ? ' · ' + s.drawFps + 'fps' : '';
+      return 'WebGL2 · ' + Math.round((s.scale || 0) * 100) + '% · ' + (s.maxFps ? s.maxFps + 'fps' : '不限帧') + fpsTxt + ' · 已绘制 ' + (s.frames || 0) + ' 帧';
+    }
+    if (s.failure) {
+      var F = {
+        'no-rvfc': '浏览器不支持逐帧回调', 'no-webgl2': 'WebGL2 不可用', 'shader-failed': '着色器创建失败',
+        'fbo-incomplete': '帧缓冲不完整', 'over-budget': '显存/纹理超限', 'context-lost': 'WebGL 上下文丢失',
+        'upload-failed': '视频帧上传失败（可能未开启跨域）', 'draw-failed': '绘制失败', 'frame-timeout': '画面冻结超时',
+        'texture-limit': '纹理尺寸超限', 'viewport-limit': '视口尺寸超限'
+      };
+      return '已回退原生（' + (F[s.failure] || s.failure) + '）';
+    }
+    var C = {
+      'engine-native': '原生播放', 'auto-unverified': '原生播放（自动模式尚未通过基准验证）',
+      'no-blur': '原生播放（背景模糊为 0）', 'no-video': '原生播放（当前不是动态壁纸）',
+      'fit-not-cover': '原生播放（填充方式不是「填满裁剪」）', 'target-not-zcode': '原生播放（当前客户端不支持）',
+      'update-window': '原生播放（更新窗口）', 'reload-required': '原生播放（旧视频需下次加载生效）'
+    };
+    return C[s.reason] || '原生播放';
+  }
+  // 混合渲染总闸: default ON when the row is absent (old panel/config).
+  function hybridEnabled() {
+    var el = $('zb-hybrid-render');
+    return !el || el.checked !== false;
+  }
+  function setRenderUI(cfg) {
+    if (!$('zb-render-engine')) return;
+    var c = cfg || {};
+    var engine = c.engine === 'auto' || c.engine === 'webgl2' ? c.engine : 'native';
+    var preset = c.preset === 'quality' || c.preset === 'eco' || c.preset === 'custom' ? c.preset : 'balanced';
+    lastRenderCfg = {
+      engine: engine,
+      preset: preset,
+      scale: c.scale === 1 || c.scale === 0.5 ? c.scale : 0.75,
+      maxFps: c.maxFps === 60 || c.maxFps === 30 || c.maxFps === 24 ? c.maxFps : 0
+    };
+    $('zb-render-engine').value = engine;
+    $('zb-render-preset').value = preset;
+    $('zb-render-scale').value = String(lastRenderCfg.scale);
+    $('zb-render-fps').value = String(lastRenderCfg.maxFps);
+    var off = engine === 'native';
+    var masterOff = !hybridEnabled();
+    $('zb-render-engine').disabled = masterOff;
+    $('zb-render-preset').disabled = off || masterOff;
+    $('zb-render-scale').disabled = off || masterOff;
+    $('zb-render-fps').disabled = off || masterOff;
+    $('zb-render-state').textContent = masterOff ? '混合渲染已关闭 · 强制原生播放' : renderStateText();
+  }
+  function readRenderUI() {
+    var preset = $('zb-render-preset').value;
+    return {
+      engine: $('zb-render-engine').value,
+      preset: preset === 'quality' || preset === 'eco' || preset === 'custom' ? preset : 'balanced',
+      scale: Number($('zb-render-scale').value),
+      maxFps: Number($('zb-render-fps').value)
+    };
+  }
+  function pushRender() {
+    renderLocalUntil = Date.now() + 1600;
+    var seq = ++renderPushSeq;
+    clearTimeout(renderPushTimer);
+    renderPushTimer = setTimeout(function () {
+      var body = readRenderUI();
+      post('/api/config', { wallpaperRender: body }, function (d) {
+        // A newer edit owns the controls; ignore this response entirely.
+        if (seq !== renderPushSeq) return;
+        if (!d) {
+          renderLocalUntil = 0;
+          setRenderUI(lastConfig && lastConfig.wallpaperRender ? lastConfig.wallpaperRender : { engine: 'native' });
+          status('渲染设置未保存，已恢复原设置');
+          return;
+        }
+        if (d.wallpaperRender) setRenderUI(d.wallpaperRender);
+        status(d.windows > 0 ? '渲染设置已应用' : '渲染设置已保存(客户端未连接)');
+        setTimeout(function () { if ($('zb-render-state')) $('zb-render-state').textContent = renderStateText(); }, 700);
+      });
+    }, 220);
+  }
+  (function bindRenderControls() {
+    if (!$('zb-render-engine')) return;
+    $('zb-render-engine').addEventListener('change', function () {
+      var off = this.value === 'native';
+      $('zb-render-preset').disabled = off;
+      $('zb-render-scale').disabled = off;
+      $('zb-render-fps').disabled = off;
+      pushRender();
+    });
+    $('zb-render-preset').addEventListener('change', function () {
+      var v = RENDER_PRESET_VALUES[this.value];
+      if (v) {
+        $('zb-render-scale').value = String(v.scale);
+        $('zb-render-fps').value = String(v.maxFps);
+      }
+      pushRender();
+    });
+    $('zb-render-scale').addEventListener('change', function () {
+      // 手动改数值转为自定义 — the serve normalizer derives the same preset.
+      $('zb-render-preset').value = 'custom';
+      pushRender();
+    });
+    $('zb-render-fps').addEventListener('change', function () {
+      $('zb-render-preset').value = 'custom';
+      pushRender();
+    });
+    // Restores the native picture in THIS window immediately, even when serve
+    // is offline; the config push is best-effort on top.
+    $('zb-render-native').addEventListener('click', function () {
+      var R = renderCtl();
+      if (R && R.restoreNative) { try { R.restoreNative('manual'); } catch (e) {} }
+      var w = wallpaperEl();
+      if (w) { w.style.filter = ''; w.style.transform = ''; }
+      lastRenderCfg.engine = 'native';
+      setRenderUI({ engine: 'native', preset: lastRenderCfg.preset, scale: lastRenderCfg.scale, maxFps: lastRenderCfg.maxFps });
+      status('已在本窗口恢复原生播放');
+      pushRender();
+    });
+  })();
+
+  // --- 互动粒子 (Worker / WASM) ---------------------------------------------
+  var FX_DEFAULTS = { enabled: 0, count: 1000, backend: 'auto', debug: 0 };
+  var fxPushTimer = null;
+  var fxPushSeq = 0;
+  var fxLocalUntil = 0;
+  var fxState = FX_DEFAULTS;
+  function fxMerge(o) {
+    var out = {};
+    for (var k in FX_DEFAULTS) out[k] = o && o[k] !== undefined ? o[k] : FX_DEFAULTS[k];
+    return out;
+  }
+  function fxBackendLabel(b) {
+    return b === 'wasm-simd' ? 'WASM SIMD' : b === 'wasm-scalar' ? 'WASM 标量' : b === 'js' ? 'JS Worker' : b === 'main-js' ? '主线程 JS' : (b || '未知');
+  }
+  function fxStatusText() {
+    if (!hybridEnabled()) return '混合渲染已关闭（不加载 WASM / 不启动 Worker）';
+    if (!fxState.enabled) return '未启用（不加载 WASM / 不启动 Worker）';
+    var s = renderCtlState();
+    var p = s && s.particles;
+    if (!p) return '原生播放（互动粒子需要 WebGL2 引擎）';
+    if (p.status === 'ready') {
+      var base = '实际 ' + fxBackendLabel(p.actual) + ' · ' + p.count + ' 粒子';
+      if (fxState.debug) base += ' · 计算 ' + p.computeMs + 'ms · 往返 ' + p.rttMs + 'ms · ' + p.steps + ' 步' + (p.drops ? ' · 丢 ' + p.drops : '');
+      return base;
+    }
+    if (p.status === 'failed') return '已关闭（' + (p.reason || 'unknown') + '）';
+    if (p.status === 'starting' || p.status === 'idle') return '正在启动…';
+    return '等待引擎';
+  }
+  function setFxUI(cfg) {
+    if (!$('zb-fx-on')) return;
+    fxState = fxMerge(cfg || {});
+    var masterOff = !hybridEnabled();
+    $('zb-fx-on').checked = fxState.enabled === 1;
+    $('zb-fx-on').disabled = masterOff;
+    $('zb-fx-body').hidden = fxState.enabled !== 1 || masterOff;
+    $('zb-fx-count').value = String(fxState.count);
+    $('zb-fx-backend').value = fxState.backend;
+    $('zb-fx-debug').checked = fxState.debug === 1;
+    $('zb-fx-count').disabled = masterOff;
+    $('zb-fx-backend').disabled = masterOff;
+    $('zb-fx-debug').disabled = masterOff;
+    $('zb-fx-state').textContent = fxStatusText();
+  }
+  function readFxUI() {
+    var b = $('zb-fx-backend').value;
+    return {
+      enabled: $('zb-fx-on').checked ? 1 : 0,
+      count: Math.max(100, Math.min(20000, Math.round(Number($('zb-fx-count').value) || 1000))),
+      backend: b === 'wasm' || b === 'js' ? b : 'auto',
+      debug: $('zb-fx-debug').checked ? 1 : 0
+    };
+  }
+  function pushFx() {
+    fxLocalUntil = Date.now() + 1600;
+    var seq = ++fxPushSeq;
+    clearTimeout(fxPushTimer);
+    fxPushTimer = setTimeout(function () {
+      var body = readFxUI();
+      $('zb-fx-body').hidden = body.enabled !== 1;
+      $('zb-fx-state').textContent = fxStatusText();
+      post('/api/config', { wallpaperEffects: body }, function (d) {
+        if (seq !== fxPushSeq) return;
+        if (!d) {
+          fxLocalUntil = 0;
+          setFxUI(lastConfig && lastConfig.wallpaperEffects ? lastConfig.wallpaperEffects : FX_DEFAULTS);
+          status('粒子设置未保存，已恢复原设置');
+          return;
+        }
+        if (d.wallpaperEffects) setFxUI(d.wallpaperEffects);
+        status(body.enabled ? '互动粒子已' + (d.windows > 0 ? '应用' : '保存(客户端未连接)') : '互动粒子已关闭');
+        setTimeout(function () { if ($('zb-fx-state')) $('zb-fx-state').textContent = fxStatusText(); }, 900);
+      });
+    }, 220);
+  }
+  (function bindFxControls() {
+    if (!$('zb-fx-on')) return;
+    $('zb-fx-on').addEventListener('change', function () {
+      $('zb-fx-body').hidden = !this.checked;
+      pushFx();
+    });
+    $('zb-fx-count').addEventListener('change', pushFx);
+    $('zb-fx-backend').addEventListener('change', pushFx);
+    $('zb-fx-debug').addEventListener('change', pushFx);
+  })();
+
+  // --- 通用页：WASM 混合渲染总闸 --------------------------------------------
+  var hybridSeq = 0;
+  function setHybridUI(on) {
+    var el = $('zb-hybrid-render');
+    if (!el) return;
+    el.checked = on !== false;
+    // Re-apply dependent disabled states + status lines without touching the
+    // persisted render/particle values.
+    if ($('zb-render-engine')) setRenderUI(lastRenderCfg);
+    if ($('zb-fx-on')) setFxUI(fxState);
+  }
+  (function bindHybridSwitch() {
+    var el = $('zb-hybrid-render');
+    if (!el) return;
+    el.addEventListener('change', function () {
+      var on = this.checked;
+      setHybridUI(on);
+      var seq = ++hybridSeq;
+      post('/api/config', { hybridRender: on }, function (d) {
+        if (seq !== hybridSeq) return;
+        if (!d) {
+          setHybridUI(lastConfig && lastConfig.hybridRender !== false);
+          status('总开关未保存，已恢复原设置');
+          return;
+        }
+        setHybridUI(d.hybridRender !== false);
+        status(on ? '混合渲染已开启' : '混合渲染已关闭，本窗口回到原生');
+      });
+    });
+  })();
 
   // The control service lives in a separate process that can stop or die. When
   // it is unreachable the panel must say so instead of rendering values it
@@ -1602,6 +1928,10 @@ export function buildPanelScript(
       $('zb-monet').checked = false;
       $('zb-vis').checked = false;
       $('zb-fit').value = 'cover';
+      // 恢复原生必须是窗口本地动作: serve 离线时它仍可用（按钮不依赖网络），
+      // 这里只把状态行标出来，不覆盖已保存的引擎选择。
+      if ($('zb-render-state')) $('zb-render-state').textContent = '服务离线 · 可点「恢复原生」';
+      if ($('zb-fx-state')) $('zb-fx-state').textContent = '服务离线 · 粒子设置未确认';
       $('zb-reset').textContent = '还原外观';
       $('zb-reset').setAttribute('data-mode', 'reset');
       beat(true);
@@ -1653,6 +1983,15 @@ export function buildPanelScript(
         setListUI(c.listPaging || {});
         setFabUI(c.fabLook || {}, c.fabImageUrl || '');
         setComponentUI(c.componentLook || {});
+        // 动态壁纸渲染: skip the echo while a local edit's push is in flight,
+        // but always refresh the ACTUAL mode/fallback line from the renderer.
+        var hyEl = $('zb-hybrid-render');
+        if (hyEl && Date.now() > renderLocalUntil) hyEl.checked = c.hybridRender !== false;
+        if (Date.now() > renderLocalUntil) setRenderUI(c.wallpaperRender || {});
+        else if ($('zb-render-state')) $('zb-render-state').textContent = renderStateText();
+        // 互动粒子: same echo rules; the ACTUAL backend line always refreshes.
+        if (Date.now() > fxLocalUntil) setFxUI(c.wallpaperEffects || {});
+        else if ($('zb-fx-state')) $('zb-fx-state').textContent = fxStatusText();
         // Prism: skip the echo while a local edit's push is still in flight,
         // or the beat would snap controls back to the previous value.
         if (Date.now() > prismLocalUntil) setPrismUI(c.prism || {});

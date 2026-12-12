@@ -126,7 +126,7 @@ const v1 = vid()!;
 check("first apply creates the live video", !!v1 && v1.getAttribute("src") === SRC_A);
 check("first apply starts playback", v1.__paused === false, `paused=${v1.paused}`);
 check("watchdog armed while visible", intervals.size === 1 && (w.__zcodeBeautify as any).watchdog);
-check("PLAY_VER stamped", (w.__zcodeBeautify as any).playVer === "2");
+check("PLAY_VER stamped", (w.__zcodeBeautify as any).playVer === "3");
 
 // Appearance-only push: same src, different CSS. The element must survive.
 v1.currentTime = 5.3;

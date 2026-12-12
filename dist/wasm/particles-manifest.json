@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "source": "wasm/particles (Rust, crate-type cdylib)",
+  "exports": [
+    "zb_capacity",
+    "zb_init",
+    "zb_resize",
+    "zb_step",
+    "zb_output_ptr",
+    "zb_output_len",
+    "zb_dispose"
+  ],
+  "files": [
+    {
+      "file": "particles-scalar.wasm",
+      "bytes": 17082,
+      "sha256": "cd14a8b4e0cbdde25607a93e7eab6e26db4eb96f7540e5ae163cffd14fedb854",
+      "imports": []
+    },
+    {
+      "file": "particles-simd.wasm",
+      "bytes": 18766,
+      "sha256": "5673f40f352be1b99eeddce652fe46f7130663b172e9bccf00adc80aec5bc307",
+      "imports": []
+    }
+  ],
+  "simdFeature": true
+}

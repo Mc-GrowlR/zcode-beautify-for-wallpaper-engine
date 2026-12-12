@@ -27,6 +27,7 @@ import {
 import { buildPayload, DEFAULT_CONFIG, normalizeBubbleLook, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, resolveSpinnerImageRef, type BeautifyConfig, type RotationConfig, type RotationEntry, type RotationMode, type RotationPlan } from "./inject.js";
 import { normalizeComponentLook } from "./componentLook.js";
 import { normalizePrism } from "./prism.js";
+import { mergeWallpaperRender, normalizeWallpaperRender, sanitizeWallpaperRenderPatch, mergeWallpaperEffects, normalizeWallpaperEffects, sanitizeWallpaperEffectsPatch } from "./wallpaperRender.js";
 import { loadWallpaper, extractPalette, type WallpaperAssets } from "./monet.js";
 import { themeFromSourceColor, argbFromRgb } from "@material/material-color-utilities";
 import { buildPanelScript } from "../panel/panelScript.js";
@@ -407,6 +408,20 @@ function readChangelog(): { ok: true; version: string; markdown: string } | { ok
   return changelogCache;
 }
 
+/** dist/wasm lives next to the bundle (dist/) or two levels above src/core. */
+function wasmAssetDir(): string | undefined {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(here, "wasm"),
+    path.join(here, "..", "..", "dist", "wasm"),
+    path.join(process.cwd(), "dist", "wasm"),
+  ];
+  for (const dir of candidates) {
+    try { if (fs.statSync(path.join(dir, "particles-manifest.json")).isFile()) return dir; } catch { /* next */ }
+  }
+  return undefined;
+}
+
 /** The dim/blur actually in effect: day/night schedule overrides the flat
  *  sliders while enabled (the sliders then edit the CURRENT period's value). */
 function effectiveLook(config: BeautifyConfig): { dim: number; blur: number } {
@@ -459,6 +474,14 @@ function publicConfig(config: BeautifyConfig) {
       : "",
     // 会话列表分页: normalized counts for the panel's sidebar controls.
     listPaging: normalizeListPaging(config.listPaging),
+    // 动态壁纸渲染器: normalized config for the panel's engine/preset controls;
+    // the runtime mode/fallback reason is read from the renderer itself.
+    wallpaperRender: normalizeWallpaperRender(config.wallpaperRender),
+    // 互动粒子: persisted settings for the panel; actual backend/reason is
+    // read from the window controller (never persisted).
+    wallpaperEffects: normalizeWallpaperEffects(config.wallpaperEffects),
+    // 混合渲染总闸 (default on): false forces native + no Worker/WASM.
+    hybridRender: config.hybridRender !== false,
     // 设置按钮 (panel-opener FAB): normalized look + resolved paint URL for
     // the preview; the FAB itself is styled panel-side from /api/config.
     fabLook: normalizeFabLook(config.fabLook),
@@ -495,6 +518,7 @@ function sanitize(body: any): Partial<BeautifyConfig> {
   if (typeof body?.kenBurns === "boolean") out.kenBurns = body.kenBurns;
   if (typeof body?.startupClean === "boolean") out.startupClean = body.startupClean;
   if (typeof body?.showOnUpdater === "boolean") out.showOnUpdater = body.showOnUpdater;
+  if (typeof body?.hybridRender === "boolean") out.hybridRender = body.hybridRender;
   // Import resolution (录制分辨率): "auto" follows the wallpaper project's own
   // size; otherwise fixed WxH.
   const ir = body?.importRes;
@@ -579,6 +603,14 @@ function sanitize(body: any): Partial<BeautifyConfig> {
   if (body?.fabLook && typeof body.fabLook === "object") {
     out.fabLook = normalizeFabLook(body.fabLook);
   }
+  // 动态壁纸渲染器: FIELD-level contract — one changed dial must not reset the
+  // others. Values are validated here; the merge with the stored object (and
+  // the preset ⇒ scale/maxFps derivation) happens at the call site.
+  const wr = sanitizeWallpaperRenderPatch(body?.wallpaperRender);
+  if (Object.keys(wr).length > 0) out.wallpaperRender = wr;
+  // 互动粒子: field-level contract, merged over the stored object below.
+  const we = sanitizeWallpaperEffectsPatch(body?.wallpaperEffects);
+  if (Object.keys(we).length > 0) out.wallpaperEffects = we;
   // Day/night look schedule (护眼): two dim/blur presets switch at times.
   const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
   const dn = body?.dayNight;
@@ -717,6 +749,7 @@ async function holdSession(
     css: payload.css,
     wallpaperDataUri: payload.wallpaperDataUri,
     videoSrc: payload.videoSrc,
+    posterSrc: payload.posterSrc,
     fit: payload.fit,
     transition: payload.transition,
     kenBurns: payload.kenBurns,
@@ -732,6 +765,8 @@ async function holdSession(
     startupProbe: payload.startupProbe,
     previewApi: payload.previewApi,
     goalApi: payload.goalApi,
+    wallpaperRender: payload.wallpaperRender,
+    wallpaperEffects: payload.wallpaperEffects,
   });
   const { identifier } = await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", {
     source: bootstrap,
@@ -800,6 +835,7 @@ async function pushConfigToSessions(config: BeautifyConfig): Promise<number> {
     css: payload.css,
     wallpaperDataUri: payload.wallpaperDataUri,
     videoSrc: payload.videoSrc,
+    posterSrc: payload.posterSrc,
     fit: payload.fit,
     transition: payload.transition,
     kenBurns: payload.kenBurns,
@@ -815,6 +851,8 @@ async function pushConfigToSessions(config: BeautifyConfig): Promise<number> {
     startupProbe: payload.startupProbe,
     previewApi: payload.previewApi,
     goalApi: payload.goalApi,
+    wallpaperRender: payload.wallpaperRender,
+    wallpaperEffects: payload.wallpaperEffects,
   });
   let ok = 0;
   for (const [id, session] of held) {
@@ -1246,8 +1284,18 @@ export async function startServe(opts: ServeOptions): Promise<void> {
       }
 
       if (req.method === "POST" && url.pathname === "/api/config") {
-        const patch = sanitize(JSON.parse(await readBody(req)));
-        const config = { ...runtimeConfig(), ...patch };
+        const raw = JSON.parse(await readBody(req));
+        const patch = sanitize(raw);
+        const stored = runtimeConfig();
+        const config = { ...stored, ...patch };
+        // 动态壁纸渲染器: field-level merge over the STORED object so a push
+        // that only changes engine keeps scale/maxFps/preset (and vice versa).
+        if (patch.wallpaperRender) {
+          config.wallpaperRender = mergeWallpaperRender(stored.wallpaperRender, raw?.wallpaperRender);
+        }
+        if (patch.wallpaperEffects) {
+          config.wallpaperEffects = mergeWallpaperEffects(stored.wallpaperEffects, raw?.wallpaperEffects);
+        }
         // While the day/night schedule runs, dim/blur are DERIVED — a slider
         // edit retargets the current period's preset instead of the flat one.
         if (config.dayNight?.enabled && (patch.dim !== undefined || patch.blur !== undefined)) {
@@ -2085,6 +2133,10 @@ export async function startServe(opts: ServeOptions): Promise<void> {
             mediaType: stored.mediaType,
             sceneHash: stored.sceneHash,
             rotation: normalizeRotation(stored.rotation),
+            // 动态壁纸渲染器设置随配置导出/导入往返（导入走 sanitize + merge）。
+            wallpaperRender: normalizeWallpaperRender(stored.wallpaperRender),
+            wallpaperEffects: normalizeWallpaperEffects(stored.wallpaperEffects),
+            hybridRender: stored.hybridRender !== false,
             // Prism 主题 rides the same export/import contract as the rest of
             // the appearance (sanitize() validates on import).
             prism: normalizePrism(stored.prism),
@@ -2100,7 +2152,17 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         }
         const incoming = body.config as Record<string, unknown>;
         const patch = sanitize(incoming); // blur/dim/monet/visible/kenBurns/fit
-        const withWp: BeautifyConfig = { ...runtimeConfig(), ...patch };
+        const storedCfg = runtimeConfig();
+        const withWp: BeautifyConfig = { ...storedCfg, ...patch };
+        if (patch.wallpaperRender) {
+          withWp.wallpaperRender = mergeWallpaperRender(
+            storedCfg.wallpaperRender,
+            incoming.wallpaperRender as Parameters<typeof mergeWallpaperRender>[1],
+          );
+        }
+        if (patch.wallpaperEffects) {
+          withWp.wallpaperEffects = mergeWallpaperEffects(storedCfg.wallpaperEffects, incoming.wallpaperEffects);
+        }
         if (typeof incoming.wallpaperPath === "string" && fs.existsSync(incoming.wallpaperPath)) {
           withWp.wallpaperPath = incoming.wallpaperPath;
           withWp.mediaType = incoming.mediaType === "video" ? "video" : "image";
@@ -2333,6 +2395,20 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         const file = path.join(scenesCacheRoot(), hash, "poster.jpg");
         if (!sendMediaFile(req, res, file)) {
           sendJson(res, 404, { error: "poster not found" });
+        }
+        return;
+      }
+
+      // Rust/WASM particle kernels (trusted packaged assets only).
+      if (req.method === "GET" && url.pathname.startsWith("/media/wasm/")) {
+        const name = decodeURIComponent(url.pathname.slice("/media/wasm/".length));
+        if (name !== "particles-simd.wasm" && name !== "particles-scalar.wasm") {
+          sendJson(res, 400, { error: "bad wasm asset" });
+          return;
+        }
+        const dir = wasmAssetDir();
+        if (!dir || !sendMediaFile(req, res, path.join(dir, name))) {
+          sendJson(res, 404, { error: "wasm asset not built (npm run build:wasm)" });
         }
         return;
       }

@@ -8,6 +8,8 @@ dist/*
 !dist/cli.js
 !dist/mcp/
 !dist/mcp/server.js
+!dist/wasm/
+!dist/wasm/*
 *.tsbuildinfo
 
 # logs
@@ -34,3 +36,9 @@ test/out/
 
 # local analysis/benchmark artifacts (large, machine-specific)
 .analysis/
+
+# rust wasm build caches (artifacts ship via dist/wasm)
+wasm/particles/target*/
+
+# local probes / temp installs
+scratch/

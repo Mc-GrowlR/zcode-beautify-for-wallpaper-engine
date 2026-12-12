@@ -32,6 +32,7 @@ const pluginFiles = [
   "dist/cli.js",
   "dist/mcp/server.js",
   ...listDistChunks(),
+  ...listWasm(),
   "README.md",
   "README.zh-CN.md",
   "CHANGES.md",
@@ -72,6 +73,17 @@ function listFiles(dir) {
     else out.push(full);
   }
   return out;
+}
+
+/** Rust WASM particle kernels + manifest (npm run build:wasm). */
+function listWasm() {
+  const dir = "dist/wasm";
+  if (!fs.existsSync(dir)) throw new Error(`missing ${dir} — run npm run build:wasm`);
+  const files = listFiles(dir).map((full) => full.split(path.sep).join("/"));
+  for (const required of ["dist/wasm/particles-scalar.wasm", "dist/wasm/particles-simd.wasm"]) {
+    if (!files.includes(required)) throw new Error(`missing ${required} — run npm run build:wasm`);
+  }
+  return files;
 }
 
 /** Lazy chunks emitted next to the MCP entry (see scripts/bundle.mjs). */

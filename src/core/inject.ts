@@ -9,6 +9,16 @@ import { normalizeComponentLook, workbuddyComponentCss, type ComponentLookConfig
 import { loadWallpaper, type WallpaperAssets } from "./monet.js";
 import { buildVariableOverrides, buildTransparencyOverrides } from "./tokens.js";
 import { buildPrismCss, normalizePrism, DEFAULT_PRISM, type PrismConfig } from "./prism.js";
+import {
+  normalizeWallpaperRender,
+  resolveWallpaperRender,
+  normalizeWallpaperEffects,
+  resolveWallpaperEffects,
+  type WallpaperRenderConfig,
+  type WallpaperRenderPayload,
+  type WallpaperEffectsConfig,
+  type WallpaperEffectsPayload,
+} from "./wallpaperRender.js";
 import { target } from "./target.js";
 import { dataDir } from "./launch.js";
 import fs from "node:fs";
@@ -578,6 +588,20 @@ export interface BeautifyConfig {
     dayBlur: number;
     nightBlur: number;
   };
+  /**
+   * 动态壁纸渲染器 (WebGL2 试验): native (default) keeps the stock <video>;
+   * auto engages only where the benchmark gate passed; webgl2 is a manual
+   * trial. Invalid/absent fields fall back to DEFAULT_WALLPAPER_RENDER.
+   */
+  wallpaperRender?: Partial<WallpaperRenderConfig>;
+  /** 互动粒子 (interactive particles): off by default; enables Worker+WASM. */
+  wallpaperEffects?: Partial<WallpaperEffectsConfig>;
+  /**
+   * WASM/WebGL2/Worker 混合渲染总闸 (通用设置): default true. When false the
+   * payload forces the native pipeline and never starts a Worker or loads WASM;
+   * the individual render/particle settings stay persisted for later.
+   */
+  hybridRender?: boolean;
 }
 
 export const DEFAULT_CONFIG: BeautifyConfig = {
@@ -596,6 +620,12 @@ export interface BuiltPayload {
   wallpaperDataUri?: string;
   /** Set for scene wallpapers: the loop video URL for the <video> layer. */
   videoSrc?: string;
+  /**
+   * Cached poster frame for the current scene loop (serve media endpoint).
+   * The bootstrap paints it behind the video and keeps it as the last-resort
+   * picture when the source itself fails (解码失败/文件丢失).
+   */
+  posterSrc?: string;
   /** How the wallpaper layer is framed; "contain" adds a blurred backdrop. */
   fit: "cover" | "contain";
   /** Switching effect the bootstrap overlay should play. */
@@ -650,6 +680,14 @@ export interface BuiltPayload {
    * bootstrap then never marks goal sessions in the sidebar.
    */
   goalApi?: string;
+  /**
+   * Optional WebGL2 wallpaper renderer config with the serve-side eligibility
+   * decision already applied (`allow`). Always populated; `allow: false` is
+   * the stock native pipeline.
+   */
+  wallpaperRender?: WallpaperRenderPayload;
+  /** 互动粒子 payload (allow/URLs/seed resolved serve-side). */
+  wallpaperEffects?: WallpaperEffectsPayload;
 }
 
 /** The switching effect comes from the active rotation plan (fallback fade). */
@@ -851,6 +889,57 @@ ${rootSelector} { background: transparent !important; }
     }
   }
   const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? tok(config.sceneVideoUrl) : undefined;
+  // Cached poster next to the loop (serve /media/poster/<hash>.jpg): the
+  // bootstrap uses it as the source-failure fallback picture.
+  const posterSrc = videoSrc && config.sceneHash
+    ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`)
+    : undefined;
+  // 动态壁纸渲染器: resolve the eligibility HERE (single source of truth with
+  // the panel/tests). The injected engine re-checks platform gates and always
+  // falls back to the native <video>; `allow` is only a permission, not a
+  // promise. Blur is the effective value (day/night already applied by the
+  // caller's lookConfigFor), so a night preset participates too.
+  const effectsCfg = normalizeWallpaperEffects(config.wallpaperEffects);
+  const renderCfg = normalizeWallpaperRender(config.wallpaperRender);
+  // 混合渲染总闸: false => forced native, no GL, no Worker/WASM.
+  const hybridOn = config.hybridRender !== false;
+  const renderDecision = hybridOn
+    ? resolveWallpaperRender(renderCfg, {
+        appId: app.id,
+        hasVideo: Boolean(videoSrc),
+        blur: config.blur,
+        fit: resolved,
+        effectsEnabled: effectsCfg.enabled === 1,
+      })
+    : { attempt: false, code: "master-off" };
+  const wallpaperRender: WallpaperRenderPayload = {
+    ...renderCfg,
+    allow: renderDecision.attempt,
+    blurPx: config.blur,
+    code: renderDecision.code,
+  };
+  const effectsDecision = hybridOn
+    ? resolveWallpaperEffects(effectsCfg, {
+        appId: app.id,
+        hasVideo: Boolean(videoSrc),
+        fit: resolved,
+        renderAttempt: renderDecision.attempt,
+      })
+    : { allow: false, code: "master-off" };
+  // Stable seed per wallpaper so appearance pushes do not reseed the field;
+  // the benchmark overrides it with a fixed value.
+  let seed = 0x9e3779b9;
+  const seedSrc = `${config.sceneHash || config.wallpaperPath || ""}`;
+  for (let i = 0; i < seedSrc.length; i++) seed = ((seed ^ seedSrc.charCodeAt(i)) * 16777619) >>> 0;
+  const apiPortNow = config.apiPort ?? target().apiPort;
+  const wallpaperEffects: WallpaperEffectsPayload = {
+    ...effectsCfg,
+    allow: effectsDecision.allow,
+    code: effectsDecision.code || renderDecision.code,
+    simdUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-simd.wasm`) : "",
+    scalarUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-scalar.wasm`) : "",
+    seed,
+  };
   // Ken Burns animates the wallpaper layer's transform — only meaningful for
   // a static image (a video plays its own motion) and with blur off (blur
   // already occupies the transform).
@@ -884,6 +973,7 @@ ${rootSelector} { background: transparent !important; }
     css: parts.join("\n"),
     wallpaperDataUri,
     videoSrc,
+    posterSrc,
     fit: config.wallpaperVisible ? resolved : "cover",
     transition: activePlanTransition(config.rotation),
     focusX,
@@ -916,6 +1006,8 @@ ${rootSelector} { background: transparent !important; }
     goalApi: chatUi && chatLook.titleCites === 1
       ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/api/goal-sessions`)
       : "",
+    wallpaperRender,
+    wallpaperEffects,
   };
 }
 

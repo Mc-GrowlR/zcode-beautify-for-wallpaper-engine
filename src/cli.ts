@@ -19,6 +19,7 @@ import type { ApplyOptions } from "./core/session.js";
 import { ensureExperimentalGate, experimentalEnabled, launchApp, loadConfig, dataDir } from "./core/launch.js";
 import { applyWallpaper, resetAppearance } from "./core/session.js";
 import { PRISM_PRESETS, type PrismConfig } from "./core/prism.js";
+import type { WallpaperRenderConfig, WallpaperEffectsConfig } from "./core/wallpaperRender.js";
 import { setTarget, target } from "./core/target.js";
 
 const USAGE = `zcode-beautify <command> [options]
@@ -55,6 +56,14 @@ Commands:
     --prism-preset <name>        ultra | focus | eco (scene preset; only its
                                  own fields change, explicit flags win)
     --port <N>                   CDP port (default 9222)
+    --render-engine <mode>       native | auto | webgl2 (default native)
+    --render-preset <name>       quality | balanced | eco | custom
+    --render-scale <n>           1 | 0.75 | 0.5 (WebGL2 work precision)
+    --render-fps <n>             0 (unlimited) | 60 | 30 | 24 (draw cap)
+    --particles <on|off>         Interactive particle effect (default off)
+    --particle-count <n>         100..20000 (default 1000)
+    --particle-backend <mode>    auto | wasm | js (default auto)
+    --particle-debug             Low-frequency diagnostics on the panel
   apply-scene <pkg-or-dir> [options]
                                  Import a Wallpaper Engine scene wallpaper,
                                  render it to a seamless loop and apply it.
@@ -120,6 +129,34 @@ async function main(): Promise<void> {
       if (v !== undefined) patch[key] = v;
     }
     return Object.keys(patch).length ? (patch as Partial<PrismConfig>) : undefined;
+  };
+
+  /** 动态壁纸渲染 flags → partial config (native/auto/webgl2 + preset). */
+  const renderPatch = (): Partial<WallpaperRenderConfig> | undefined => {
+    const patch: Partial<WallpaperRenderConfig> = {};
+    const engine = flag("--render-engine");
+    if (engine === "native" || engine === "auto" || engine === "webgl2") patch.engine = engine;
+    const preset = flag("--render-preset");
+    if (preset === "quality" || preset === "balanced" || preset === "eco" || preset === "custom") patch.preset = preset;
+    const scale = Number(flag("--render-scale"));
+    if (scale === 1 || scale === 0.75 || scale === 0.5) patch.scale = scale;
+    const fps = Number(flag("--render-fps"));
+    if (fps === 0 || fps === 60 || fps === 30 || fps === 24) patch.maxFps = fps;
+    return Object.keys(patch).length ? patch : undefined;
+  };
+
+  /** 互动粒子 flags → partial config. */
+  const effectsPatch = (): Partial<WallpaperEffectsConfig> | undefined => {
+    const patch: Partial<WallpaperEffectsConfig> = {};
+    const on = flag("--particles");
+    if (on === "on" || on === "1" || on === "true") patch.enabled = 1;
+    if (on === "off" || on === "0" || on === "false") patch.enabled = 0;
+    const count = Number(flag("--particle-count"));
+    if (Number.isFinite(count) && count >= 100 && count <= 20000) patch.count = Math.round(count);
+    const backend = flag("--particle-backend");
+    if (backend === "auto" || backend === "wasm" || backend === "js") patch.backend = backend;
+    if (has("--particle-debug")) patch.debug = 1;
+    return Object.keys(patch).length ? patch : undefined;
   };
 
   // Resolve the target before anything touches dataDir() / tokens / ports.
@@ -238,6 +275,8 @@ async function main(): Promise<void> {
           monet: !has("--no-monet"),
           fit: flag("--fit") as ApplyOptions["fit"],
           prism: prismPatch(),
+          wallpaperRender: renderPatch(),
+          wallpaperEffects: effectsPatch(),
         });
         console.log(`Applied wallpaper + theme to ${windows} window(s).`);
         break;
@@ -259,6 +298,8 @@ async function main(): Promise<void> {
           monet: !has("--no-monet"),
           fit: flag("--fit") as ApplyOptions["fit"],
           prism: prismPatch(),
+          wallpaperRender: renderPatch(),
+          wallpaperEffects: effectsPatch(),
           onProgress: (stage, detail) => console.log(`  [${stage}]${detail ? ` ${detail}` : ""}`),
         });
         console.log(`Scene ${scene.fromCache ? "loaded from cache" : "imported"} (${scene.hash.slice(0, 8)}) and applied to ${windows} window(s).`);
@@ -270,7 +311,7 @@ async function main(): Promise<void> {
       case "colors": {
         gateNotice();
         const { applyColorsOnly } = await import("./core/session.js");
-        const windows = await applyColorsOnly({ port, prism: prismPatch() });
+        const windows = await applyColorsOnly({ port, prism: prismPatch(), wallpaperRender: renderPatch(), wallpaperEffects: effectsPatch() });
         console.log(`Re-applied theme to ${windows} window(s).`);
         break;
       }

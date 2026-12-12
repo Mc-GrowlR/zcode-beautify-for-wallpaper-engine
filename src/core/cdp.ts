@@ -7,11 +7,14 @@
 
 import { bubbleRecipes, rewriteCustomBubbleCss, BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL } from "./bubbleRecipes.js";
 import { buildPrismEngineScript, DEFAULT_PRISM } from "./prism.js";
+import { buildWallpaperRenderEngine } from "./wallpaperWebgl.js";
+import { WALLPAPER_GL_CANVAS_ID, WALLPAPER_GL_STYLE_ID } from "./wallpaperWebgl.js";
 import { TARGETS, target, type AppTarget } from "./target.js";
 import { startupProbeJs } from "./startupProbe.js";
 // Type-only: erased at compile time, so no runtime cycle with inject.js.
 import type { BubbleLookConfig } from "./inject.js";
 import type { PrismConfig } from "./prism.js";
+import type { WallpaperRenderPayload, WallpaperEffectsPayload } from "./wallpaperRender.js";
 
 export interface CdpTarget {
   id: string;
@@ -155,6 +158,8 @@ export interface InjectionPayload {
    * localStorage quota, so scene videos skip persistence entirely.
    */
   videoSrc?: string;
+  /** Cached poster for the current loop; last-resort picture on source failure. */
+  posterSrc?: string;
   /** Unique-ish id so re-injection is idempotent. */
   marker?: string;
   /** "contain" additionally drives a blurred backdrop layer behind the image. */
@@ -195,6 +200,18 @@ export interface InjectionPayload {
    * per-start token. Empty/absent = no goal chips in the sidebar titles.
    */
   goalApi?: string;
+  /**
+   * Optional WebGL2 renderer for blurred dynamic wallpapers (手动试验/自动).
+   * `allow` is resolved by buildPayload from the engine setting plus the
+   * payload's own video/blur/fit state; the engine re-checks platform gates
+   * and always falls back to the native <video>.
+   */
+  wallpaperRender?: WallpaperRenderPayload;
+  /**
+   * 互动粒子 payload: `allow` resolved serve-side; URLs are tokenized. The
+   * engine only creates a Worker/WASM when allow && enabled.
+   */
+  wallpaperEffects?: WallpaperEffectsPayload;
 }
 
 /**
@@ -265,6 +282,7 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
     } catch (e) {}
   }
   var VIDEO_SRC = ${JSON.stringify(videoSrc)};
+  var POSTER_SRC = ${JSON.stringify(payload.posterSrc ?? "")};
   var WP_IMG = ${JSON.stringify(payload.wallpaperDataUri ?? "")};
   var VOL = Math.max(0, Math.min(100, Math.round(${JSON.stringify(payload.videoVolume ?? 0)})));
   var CHAT = ${JSON.stringify(JSON.stringify(payload.chatLook ?? { chatDim: 0, maskTop: 0, maskBottom: 0, frost: 0, widthCapRem: 0, widthInsetRem: 0, perfSmooth: 0, hideElapsedDecimal: 0, dragResize: 0, composerFade: 0, sessionHover: 0, sessionHoverSide: 1, sessionHoverMax: 10, titleCites: 1 }))};
@@ -303,6 +321,60 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   var PREV_GOAL_API = window.__zcodeBeautify.goalApi || '';
   window.__zcodeBeautify.goalApi = GOAL_API;
 
+  // --- optional WebGL2 wallpaper renderer (blurred dynamic wallpapers) ------
+  // Installed before every fast path so an appearance-only push still updates
+  // shader parameters synchronously. The engine binds the LIVE <video> (same
+  // decoder, volume, loop and progress); it never creates a second one. Any
+  // failure restores the native picture first and releases GL afterwards.
+${buildWallpaperRenderEngine(marker)}
+  var RENDER_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperRender ?? null))};
+  var RENDER_CFG = null;
+  try { RENDER_CFG = JSON.parse(RENDER_JSON); } catch (e) { RENDER_CFG = null; }
+  var EFFECTS_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperEffects ?? null))};
+  var EFFECTS_CFG = null;
+  try { EFFECTS_CFG = JSON.parse(EFFECTS_JSON); } catch (e) { EFFECTS_CFG = null; }
+  if (RENDER_CFG) RENDER_CFG.effects = EFFECTS_CFG;
+  var zbRenderCtl = function() {
+    return window.__zcodeBeautify && window.__zcodeBeautify.wallpaperRender;
+  };
+  // Fire-and-forget: a broken controller must never take the wallpaper down.
+  var zbRenderConfigure = function() {
+    var R = zbRenderCtl();
+    if (!R) return;
+    try { R.configure(RENDER_CFG); } catch (e) {}
+  };
+  var zbRenderSync = function() {
+    var R = zbRenderCtl();
+    if (!R) return;
+    try { R.sync(); } catch (e) {}
+  };
+  var zbRenderSuspend = function() {
+    var R = zbRenderCtl();
+    if (!R) return;
+    try { R.suspend(); } catch (e) {}
+  };
+  var zbRenderResume = function() {
+    var R = zbRenderCtl();
+    if (!R) return;
+    try { R.resume(); } catch (e) {}
+  };
+  var zbRenderTeardown = function() {
+    var R = zbRenderCtl();
+    if (!R) return;
+    try { R.destroy(); } catch (e) {}
+  };
+  // Switch to a DIFFERENT loop: invalidate this generation's scheduling and
+  // put the native picture (old video, still playing) back before the warm-up/
+  // transition. The promoted element re-binds and the engine draws again.
+  var zbRenderPrepareSwitch = function() {
+    var R = zbRenderCtl();
+    if (!R || !R.prepareSwitch) return;
+    try { R.prepareSwitch(); } catch (e) {}
+  };
+  // The test-only direct-pass mode (blur 0) must still upload frames, so the
+  // config is pushed even when the resolved policy says "native".
+  zbRenderConfigure();
+
   // --- wallpaper video playback lifecycle (single source of truth) ----------
   // Runs BEFORE every fast path so a new build's controller lands even when
   // the push itself is a no-op. Rules: play only while the wallpaper video
@@ -313,7 +385,7 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // PLAY_VER stamps this controller: a serve restart that ships fixed
   // lifecycle code re-installs over the previous generation's listeners;
   // identical stamps keep them instead of stacking duplicates.
-  var PLAY_VER = '2';
+  var PLAY_VER = '3';
   var zbVideoEl = function() {
     var v = document.getElementById(MARKER + '-video');
     return v && !v.dataset.zbRetired ? v : null;
@@ -365,14 +437,16 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   };
   var zbSyncPlayback = function() {
     var v = zbVideoEl();
-    if (!v) { zbStopWatchdog(); return; }
+    if (!v) { zbStopWatchdog(); zbRenderSuspend(); return; }
     if (!zbVisible()) {
       try { v.pause(); } catch (e) {}
       zbStopWatchdog();
+      zbRenderSuspend();
       return;
     }
     if (v.paused || v.ended) v.play().catch(function() {});
     zbStartWatchdog();
+    zbRenderResume();
   };
   var zbInstallLifecycle = function() {
     var S = window.__zcodeBeautify;
@@ -830,6 +904,9 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     }
     zbStopWatchdog();
     window.__zcodeBeautify.lastLoadAt = 0;
+    // The renderer's source element is gone: release GL resources and the
+    // canvas now, keep only the passive controller for the next video.
+    zbRenderSync();
   } else {
     var oldVid = document.getElementById(MARKER + '-video');
     // Same loop URL already live: an appearance-only push (blur/dim/palette)
@@ -839,6 +916,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
       && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
+    // Video -> video switch: restore the native display first (the old element
+    // keeps playing under the CSS blur) so no stale GL generation paints the
+    // transition. The new element clears the hold when it is bound.
+    if (VIDEO_SRC && oldVid && !reuseVid) zbRenderPrepareSwitch();
     var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;
 
     // The image transition runs on a temporary overlay div. Videos NEVER live
@@ -923,7 +1004,22 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         nv.muted = VOL === 0;
         nv.volume = VOL / 100;
         nv.style.cssText = vidBase + (animate ? 'opacity:0;' : '');
+        // WebGL2 texture uploads need an untainted video: crossOrigin must be
+        // set BEFORE src/load, on a freshly created element only. Videos that
+        // predate this build keep the native pipeline (the engine reports
+        // "reload-required" and the panel hints the next load will engage).
+        if (RENDER_CFG && RENDER_CFG.allow) {
+          try { nv.setAttribute('crossorigin', 'anonymous'); } catch (e) {}
+        }
         nv.setAttribute('src', VIDEO_SRC);
+        // Source failure (decode error / vanished file): keep the cached
+        // poster as the picture instead of exposing the bare desktop.
+        if (POSTER_SRC) {
+          nv.addEventListener('error', function() {
+            var W = document.getElementById(MARKER + '-wallpaper');
+            if (W) W.style.backgroundImage = 'url(' + ${JSON.stringify(JSON.stringify(payload.posterSrc ?? ""))} + ')';
+          });
+        }
         nv.load();
         wp.appendChild(nv);
         newVid = nv;
@@ -932,6 +1028,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
           nv.id = MARKER + '-video';
           window.__zcodeBeautify.lastLoadAt = 0;
           zbSyncPlayback();
+          zbRenderSync();
           applyKb(false);
         }
       }
@@ -968,6 +1065,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
             // not start decoding behind the scenes; becoming visible again
             // re-syncs this exact instance.
             zbSyncPlayback();
+            zbRenderSync();
           }
         } else if (overlay && overlay.parentNode) {
           wp.style.backgroundImage = overlay.style.backgroundImage;
@@ -3798,6 +3896,9 @@ export function buildResetScript(
   // is detached. Without this a reset could leave a hidden <video> decoding
   // (or a late promote resurrecting the wallpaper) after the look is gone.
   (function(){
+    // WebGL2 renderer: stop scheduling, restore the native picture and release
+    // programs/textures/FBO/VAO + canvas before anything else is detached.
+    try { if (window.__zcodeBeautify && window.__zcodeBeautify.wallpaperRender) window.__zcodeBeautify.wallpaperRender.destroy(); } catch (e) {}
     var wp = document.getElementById(${JSON.stringify(marker)} + '-wallpaper');
     if (wp) wp.querySelectorAll('video').forEach(function(v){
       try { v.pause(); } catch (e) {}
@@ -3819,6 +3920,8 @@ export function buildResetScript(
   })();
   document.getElementById(${JSON.stringify(marker)} + '-style')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-fade-style')?.remove();
+  document.getElementById(${JSON.stringify(WALLPAPER_GL_CANVAS_ID)})?.remove();
+  document.getElementById(${JSON.stringify(WALLPAPER_GL_STYLE_ID)})?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-wallpaper')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-backdrop')?.remove();
   document.getElementById(${JSON.stringify(marker)} + '-chatlook-style')?.remove();

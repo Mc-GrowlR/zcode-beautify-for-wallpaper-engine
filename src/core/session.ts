@@ -7,6 +7,7 @@ import path from "node:path";
 import { applyToZCode, buildPayload, DEFAULT_CONFIG, loadWallpaper, resetZCode, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, type BeautifyConfig, type BubbleLookConfig, type ChatLoadLookConfig, type ChatLookConfig, type FabLookConfig, type ListPagingConfig, type TaskSpinnerLookConfig, type BuiltPayload } from "./inject.js";
 import { dataDir, loadConfig, saveConfig } from "./launch.js";
 import { normalizePrism, type PrismConfig } from "./prism.js";
+import { mergeWallpaperRender, mergeWallpaperEffects, type WallpaperRenderConfig, type WallpaperEffectsConfig } from "./wallpaperRender.js";
 import { target } from "./target.js";
 import { detectWallpaperType } from "./wallpaperType.js";
 import { importScene, MissingDependencyError, type SceneImportResult } from "./scenePipeline.js";
@@ -35,6 +36,12 @@ export interface ApplyOptions {
   fabLook?: Partial<FabLookConfig>;
   /** Prism 主题 patch; merged over the stored object (engine owns validation). */
   prism?: Partial<PrismConfig>;
+  /** 动态壁纸渲染器 patch (native/auto/webgl2 + scale/maxFps/preset). */
+  wallpaperRender?: Partial<WallpaperRenderConfig>;
+  /** 互动粒子 patch (enabled/count/backend/debug). */
+  wallpaperEffects?: Partial<WallpaperEffectsConfig>;
+  /** 混合渲染总闸 (default on); false forces native. */
+  hybridRender?: boolean;
 }
 
 /** Applies (or refreshes) the theme using the stored config. */
@@ -134,6 +141,13 @@ export function baseConfig(opts: ApplyOptions, stored: Partial<BeautifyConfig>):
     // Prism 主题: partial patches merge over the stored object (one slider or
     // palette swatch must not reset the rest), then normalize once.
     prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism,
+    // 动态壁纸渲染器: field-level merge so a scale-only patch keeps the engine
+    // choice; explicit preset values win, manual values become "custom".
+    wallpaperRender: mergeWallpaperRender(stored.wallpaperRender, opts.wallpaperRender),
+    // 互动粒子: field-level merge; turning it on is the only path that loads
+    // a Worker/WASM at runtime.
+    wallpaperEffects: mergeWallpaperEffects(stored.wallpaperEffects, opts.wallpaperEffects),
+    hybridRender: opts.hybridRender ?? stored.hybridRender ?? true,
   };
 }
 

@@ -52,11 +52,12 @@ const keepFiles = new Set([
   path.resolve("dist/mcp/server.js"),
 ]);
 const keepDir = path.resolve("dist/mcp/chunks");
+const keepWasmDir = path.resolve("dist/wasm");
 function clean(dir) {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.resolve(dir, entry.name);
-    if (keepFiles.has(full) || full === keepDir) continue;
+    if (keepFiles.has(full) || full === keepDir || full === keepWasmDir) continue;
     if (entry.isDirectory()) clean(full);
     else fs.rmSync(full);
   }

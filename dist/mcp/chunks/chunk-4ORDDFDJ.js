@@ -9,15 +9,19 @@ import {
   injectIntoTarget,
   isUpdaterTarget,
   listTargets,
-  pickRendererTargets
-} from "./chunk-AJ527SBV.js";
+  normalizeWallpaperEffects,
+  normalizeWallpaperRender,
+  pickRendererTargets,
+  resolveWallpaperEffects,
+  resolveWallpaperRender
+} from "./chunk-5NAYV4CV.js";
 import {
   buildPrismCss,
   normalizePrism
 } from "./chunk-BKUCR74S.js";
 import {
   dataDir
-} from "./chunk-IGWCCRZJ.js";
+} from "./chunk-WCNQY6IP.js";
 import {
   target
 } from "./chunk-JA44KXVF.js";
@@ -103366,6 +103370,42 @@ ${rootSelector} { background: transparent !important; }
     }
   }
   const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? tok(config.sceneVideoUrl) : void 0;
+  const posterSrc = videoSrc && config.sceneHash ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`) : void 0;
+  const effectsCfg = normalizeWallpaperEffects(config.wallpaperEffects);
+  const renderCfg = normalizeWallpaperRender(config.wallpaperRender);
+  const hybridOn = config.hybridRender !== false;
+  const renderDecision = hybridOn ? resolveWallpaperRender(renderCfg, {
+    appId: app.id,
+    hasVideo: Boolean(videoSrc),
+    blur: config.blur,
+    fit: resolved,
+    effectsEnabled: effectsCfg.enabled === 1
+  }) : { attempt: false, code: "master-off" };
+  const wallpaperRender = {
+    ...renderCfg,
+    allow: renderDecision.attempt,
+    blurPx: config.blur,
+    code: renderDecision.code
+  };
+  const effectsDecision = hybridOn ? resolveWallpaperEffects(effectsCfg, {
+    appId: app.id,
+    hasVideo: Boolean(videoSrc),
+    fit: resolved,
+    renderAttempt: renderDecision.attempt
+  }) : { allow: false, code: "master-off" };
+  let seed = 2654435769;
+  const seedSrc = `${config.sceneHash || config.wallpaperPath || ""}`;
+  for (let i2 = 0; i2 < seedSrc.length; i2++)
+    seed = (seed ^ seedSrc.charCodeAt(i2)) * 16777619 >>> 0;
+  const apiPortNow = config.apiPort ?? target().apiPort;
+  const wallpaperEffects = {
+    ...effectsCfg,
+    allow: effectsDecision.allow,
+    code: effectsDecision.code || renderDecision.code,
+    simdUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-simd.wasm`) : "",
+    scalarUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-scalar.wasm`) : "",
+    seed
+  };
   const kenBurns = Boolean(config.kenBurns) && !videoSrc && config.blur === 0 && Boolean(wallpaperDataUri);
   const spinnerLook = normalizeTaskSpinnerLook(config.taskSpinnerLook);
   if (spinnerLook.image) {
@@ -103388,6 +103428,7 @@ ${rootSelector} { background: transparent !important; }
     css: parts.join("\n"),
     wallpaperDataUri,
     videoSrc,
+    posterSrc,
     fit: config.wallpaperVisible ? resolved : "cover",
     transition: activePlanTransition(config.rotation),
     focusX,
@@ -103415,7 +103456,9 @@ ${rootSelector} { background: transparent !important; }
     // 标题 goal 标记 rides the same title engine as 标题文件引用: goal sessions
     // lose the /goal command in their generated titles, so the map lets the
     // renderer put the goal chip back in front of them.
-    goalApi: chatUi && chatLook.titleCites === 1 ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/api/goal-sessions`) : ""
+    goalApi: chatUi && chatLook.titleCites === 1 ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/api/goal-sessions`) : "",
+    wallpaperRender,
+    wallpaperEffects
   };
 }
 function buildInjectScript(input) {

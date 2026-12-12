@@ -10,16 +10,19 @@ import {
   normalizeListPaging,
   normalizeTaskSpinnerLook,
   resetZCode
-} from "./chunk-73WQAFHG.js";
+} from "./chunk-4ORDDFDJ.js";
 import "./chunk-5BOTHPHD.js";
-import "./chunk-AJ527SBV.js";
+import {
+  mergeWallpaperEffects,
+  mergeWallpaperRender
+} from "./chunk-5NAYV4CV.js";
 import {
   normalizePrism
 } from "./chunk-BKUCR74S.js";
 import {
   MissingDependencyError,
   getInstallGuide
-} from "./chunk-OIAB3A2R.js";
+} from "./chunk-KFSSHYMT.js";
 import {
   detectWallpaperType
 } from "./chunk-GGDNSB2C.js";
@@ -27,7 +30,7 @@ import {
   dataDir,
   loadConfig,
   saveConfig
-} from "./chunk-IGWCCRZJ.js";
+} from "./chunk-WCNQY6IP.js";
 import {
   target
 } from "./chunk-JA44KXVF.js";
@@ -102,12 +105,19 @@ function baseConfig(opts, stored) {
     fabLook: normalizeFabLook(opts.fabLook ? { ...stored.fabLook, ...opts.fabLook } : stored.fabLook),
     // Prism 主题: partial patches merge over the stored object (one slider or
     // palette swatch must not reset the rest), then normalize once.
-    prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism
+    prism: opts.prism ? normalizePrism({ ...stored.prism, ...opts.prism }) : stored.prism,
+    // 动态壁纸渲染器: field-level merge so a scale-only patch keeps the engine
+    // choice; explicit preset values win, manual values become "custom".
+    wallpaperRender: mergeWallpaperRender(stored.wallpaperRender, opts.wallpaperRender),
+    // 互动粒子: field-level merge; turning it on is the only path that loads
+    // a Worker/WASM at runtime.
+    wallpaperEffects: mergeWallpaperEffects(stored.wallpaperEffects, opts.wallpaperEffects),
+    hybridRender: opts.hybridRender ?? stored.hybridRender ?? true
   };
 }
 async function applySceneWallpaper(scenePath, opts = {}) {
   const abs = path.resolve(scenePath);
-  const { importScene } = await import("./scenePipeline-TBSS2H46.js");
+  const { importScene } = await import("./scenePipeline-4TK67EP2.js");
   const scene = await importScene(abs, opts.onProgress ?? (() => void 0));
   const stored = loadConfig();
   const config = baseConfig(opts, stored);

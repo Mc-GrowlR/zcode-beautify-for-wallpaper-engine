@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
   spawnServeDetached
-} from "./chunks/chunk-ROBMJ7LH.js";
+} from "./chunks/chunk-YXVM5YBY.js";
 import {
   normalizeBubbleLook
 } from "./chunks/chunk-5BOTHPHD.js";
@@ -19,7 +19,7 @@ import {
   ensureExperimentalGate,
   experimentalEnabled,
   loadConfig
-} from "./chunks/chunk-IGWCCRZJ.js";
+} from "./chunks/chunk-WCNQY6IP.js";
 import {
   target
 } from "./chunks/chunk-JA44KXVF.js";
@@ -37093,7 +37093,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-WO2RIH3U.js");
+var loadSession = () => import("./chunks/session-2ADNDZA2.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37156,7 +37156,7 @@ function bootstrapServe() {
     }
     const apiPort = cfg.apiPort ?? target().apiPort;
     spawnServeDetached(apiPort, cliJs);
-    import("./chunks/overlay-2W6PKX4W.js").then((m) => m.autoHealOverlay()).catch(() => {
+    import("./chunks/overlay-5EN36Z3H.js").then((m) => m.autoHealOverlay()).catch(() => {
     });
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1e3) })}`);
@@ -37574,7 +37574,7 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-7IVODRHA.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-CMADGG2Z.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
@@ -37604,7 +37604,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-7IVODRHA.js");
+    const { disableExperimental } = await import("./chunks/experimental-CMADGG2Z.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {

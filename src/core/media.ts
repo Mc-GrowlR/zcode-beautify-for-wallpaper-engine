@@ -13,6 +13,8 @@ import http from "node:http";
 const MIME: Record<string, string> = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
+  // WASM particle kernels: instantiateStreaming requires this exact MIME.
+  ".wasm": "application/wasm",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",

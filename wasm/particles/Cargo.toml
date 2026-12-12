@@ -1,0 +1,21 @@
+[package]
+name = "zcode-particle-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic particle updater for zcode-beautify (wasm32-unknown-unknown)"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+default = []
+simd = []
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -33,6 +33,27 @@
 > 6.2.0：气泡工坊（Bubble Studio）——ZCode 3.16+ 的 MCP Apps 交互页：改气泡样式后对话内直接展开画廊，预览/试穿/微调/保存配方；侧栏常驻入口 + 三个新 MCP 工具。会话概览悬停卡——鼠标停在侧边栏会话行约 0.3 秒即弹出该会话的全部提问列表（按用户参考图样式：无头部纯列表、右对齐、行尾短横线、最新一条白色加粗），开启期间替换官方的工作区悬停卡。
 > 6.5.0：Prism 主题——以 RMvdesi/obsidian-prism v1.0.8 为视觉基线，在「外观」页新增四套固定色板（Obsidian Dark / Warm Charcoal / Daylight Crystal / Warm Alabaster，自动跟随宿主明暗与上游 warm→alabaster 联动）、五档强调色（跟随模型 / 钴蓝 / 鸢尾紫 / 琥珀 / 石墨）、三档圆角、聊天与代码字体独立选择 + 自定义字体 + 代码连字、环境光/暗色光晕/动效档位/首页光晕与涟漪/会话涟漪/平滑光标/侧栏紧凑、全效/专注/节能场景预设；Smoked Obsidian 切面描边覆盖侧栏、首页、输入框、消息气泡、工具卡、文件/Diff 标签、代码块、菜单与弹窗。Prism 开启时固定色板接管配色、Monet 暂停但壁纸层与压暗/模糊/遮罩继续工作，关闭即恢复原壁纸/莫奈/锁色设置；配置导入导出、重置/恢复、CLI（`--prism*`）与 MCP `apply_options.prism` 共用同一校验与合并规则。同批加入「通用 → 面板外观 → 面板风格」：插件设置面板可在经典（改版前蓝紫磨砂玻璃）与新版（墨绿卡片式）之间即时切换，选择存 localStorage 并跨窗口同步；对话左侧轮次刻度的悬停标题预览重做（400px/34px 行、匹配轮次高亮、键盘可开卡与跳转、完整标题气泡），工具调用卡与展开后的命令/输出外框统一为 12/10/8px 三级层级并补齐内边距。
 > 6.5.1：动态壁纸播放优化（可见性生命周期、同源外观复用、blur=0 去滤镜层）+ 设置面板二级目录/切换动画/下拉宽度修复 + 文件树吸顶遮底 + Prism 深色气泡 + macOS 兼容修复。
+> 6.5.2：可选 WebGL2 动态壁纸渲染器 + Rust/WASM 互动粒子（Web Worker、独立粒子画布、SIMD/标量/JS 分级回退）+ 通用「WASM 混合渲染」总闸（默认开启，关闭即强制原生且不加载 Worker/WASM）+ 完整 5 对基准/长跑/打包。
+
+## 6.5.2 — 可选 WebGL2 渲染器 + Rust/WASM 互动粒子（默认原生）
+
+### Rust/WASM 互动粒子 + Worker
+
+- **新增 Rust 粒子内核**（`wasm/particles/`，`crate-type = cdylib`，目标 `wasm32-unknown-unknown`）：确定性 xorshift 初始化、归一化坐标、指针吸引/排斥、阻尼/旋流/速度、边缘回绕重生；导出 `zb_init/zb_step/zb_resize/zb_output_ptr/zb_output_len/zb_dispose/zb_capacity`，SoA 输出 `[x…|y…|intensity…]`，状态与输出缓冲区由内核拥有、预分配复用，无逐粒子跨语言调用。`scripts/build-wasm.mjs` 分别以 `-simd128`/`+simd128` 构建标量与 SIMD 两版并写入 `dist/wasm/` 与 SHA-256 清单；SIMD 版按 4 粒子批量计算、尾部标量处理。`test/t46-wasm-kernel.ts` 用固定种子对拍两个 WASM 版本与 TypeScript 参考实现（最大误差 1.79e-7）。
+- **Worker 计算链路**（`src/core/particleWorker.ts`）：专用 Worker 内按需实例化 WASM；`auto` 先试 SIMD、失败回标量、再回 JS Worker，显式后端失败不静默降级；只接收时间步/粒子数/种子/指针/参数；WASM 输出复制到 JS 双缓冲后以可转移 ArrayBuffer 回传（绝不转移 WASM 线性内存），主线程用会话代号 + 序号丢弃过期结果，在途任务最多一个；关闭特效即终止 Worker、回收资源。
+- **独立粒子画布**：`#zcode-beautify-fx` 透明 WebGL2 画布叠在视频画布之上（压暗遮罩之下），只清屏/绘制 point sprites，视频画面与模糊通道不会因粒子更新而重绘；顶点缓冲复用，固定 1/60 s 步进、每帧最多补算 2 步，隐藏立即停算，恢复不追帧。
+- **设置与回退**：新增 `wallpaperEffects {enabled,count,backend,debug}`（默认关闭；count 100–20000；backend auto/wasm/js）。关闭时**不加载 WASM、不启动 Worker**。面板「外观 → 动态壁纸渲染 → 互动粒子」提供开关、数量、后端、诊断与实际后端/耗时/步数/回退原因；「恢复原生」与离线恢复保持可用。Worker 被 CSP 拒绝、初始化 5 s 超时、单步 2 s 超时、WASM 加载/实例化失败、画布上下文丢失、上传/绘制失败都会关闭特效并保留 WebGL2；若模糊为 0 且无剩余特效则回原生（本窗口锁定，改设置后可重试）。配置经 `/api/config`、导入导出、CLI（`--particles/--particle-count/--particle-backend/--particle-debug`）与直连应用共用校验与字段级合并。
+- **通用设置总闸**：新增「WASM 混合渲染」开关，**默认开启**；关闭后 `buildPayload` 强制原生（`master-off`），不启动 Worker、不加载 WASM，兼容原有外观/粒子设置并在重新打开后恢复；配置经 `/api/config`、导入导出、CLI/直连持久化。
+- **打包**：`dist/wasm/particles-{scalar,simd}.wasm + particles-manifest.json` 随 plugin zip 发布，serve 新增仅允许固定文件名的 `/media/wasm/*` 路由（application/wasm + CORS + 令牌）；`bundle` 保留 `dist/wasm`，`package` 缺 WASM 时直接失败。已在解压到临时目录的发行包外验证：serve 启动、WASM 路由 200/哈希一致、注入后实际后端 wasm-simd、粒子计算与绘制、关闭特效保留 WebGL2。
+- **测试与实测**：新增 `t46`（WASM ABI/尾部/确定性/对拍）与 `t47`（配置与三态、默认不建 Worker、首帧/双画布、步进与回收、过期结果、Worker 阻断/初始化与步进超时、SIMD 降级链、隐藏停算、20 次切源单 Worker、多窗口隔离、重置清理），均串入 `npm test`。基准新增 D（主线程 TS）/E（JS Worker）/F（标量 WASM）/G（SIMD WASM）粒子组：完整 **5 对 × 30 秒**（B/C 与 D/E/F/G，20 对/项，交替次序）下 UI P95 全部 16.7–16.8 ms、输入 P95 ≤16.8 ms、丢帧约 0.1%，四项比较的 P95 改善中位数均为 0.0%；10000 粒子 5 轮内核耗时中位 D 0.197 ms、E 0.178 ms、F 0.151 ms、G 0.064 ms（SIMD 约 2.8× 于 JS Worker），交互帧率仍无可测收益。20 次切换 P50 715 ms/P95 746 ms（含 650 ms 过渡），结束后 1 视频 + 1 GL + 1 FX、Worker 不重启；30 分钟 headless soak 180 次采样 P95 16.7–16.8 ms、0 回退/0 DOM 泄漏、JS 堆无增长。结论与复现见 `reports/wallpaper-wasm-webgl2-benchmark.md`；混合模式保持手动试验、默认关闭。
+
+### WebGL2 动态壁纸渲染（试验）
+
+- **新增可选渲染器**：`src/core/wallpaperRender.ts`（配置/预设/适用性判定）+ `src/core/wallpaperWebgl.ts`（自包含注入脚本）。它只接管**有背景模糊的动态壁纸**的绘制：仍复用原来的唯一 `<video>` 解码、音量、循环与进度，在壁纸层内叠一块 `#zcode-beautify-gl` 画布（鼠标穿透、位于压暗遮罩下），用「cover 裁剪+降采样 → 横向高斯 → 纵向高斯」双通道算出与 CSS `blur(px)` 同半径的模糊；首帧成功后才隐藏原生画面并停用父层 CSS 滤镜/缩放，失败则先恢复原生再释放 GL 资源。
+- **默认与开关**：`wallpaperRender.engine` 默认 `native`。`webgl2` 是手动试用的实验项；`auto` 在配对基准达标前一律按原生执行。面板「外观 → 动态壁纸渲染」提供引擎 / 画质预设（画质优先 100% 不限帧、均衡 75% 不限帧、节能 50% 且 ≤30fps）/ 精度 / 帧率 / 实际模式与回退原因 / 「恢复原生」按钮（服务离线也能在本窗口立即恢复）。原生模式禁用精度与限帧。配置经 `/api/config`、导入导出与 CLI/MCP 直连共用同一套字段级合并与校验。
+- **生命周期**：`PLAY_VER` 升至 3；`crossOrigin=anonymous` 只在新视频设置 `src` 前写入（旧视频保持原生并提示下次加载生效）；外观推送同步更新着色器参数并复用纹理重绘；显示/隐藏沿用 `zbSyncPlayback`；视频互切时先把画面交还原生（旧元素继续播放）再预热，promote 后由新元素重新接管；换源/切静态/重置先停调度再释放回调、ResizeObserver、计时器、程序、纹理、帧缓冲、VAO 与画布。使用 `requestVideoFrameCallback`（每窗口至多一个回调）按截止时刻累加限帧（跳过过期周期、不追帧）；画布完全覆盖视频时 rVFC 会被合成器降频（实测 60 fps 素材只剩约 43 绘/秒），因此另有 rAF 绘制泵：用 `presentedFrames` 增量学习真实媒体帧周期，饥饿时才接管并按媒体帧索引严格递增上传，30/60 fps 恢复为 30/60 绘/秒且每帧至多上传一次；隐藏/缓冲/主动跳帧不计入 2 秒输出超时；`WEBGL_lose_context`/上下文丢失、着色器或帧缓冲失败、上传异常、64 MiB 显存预算超限等都会记录一次原因码并锁定到手动重试或下次加载。
+- **测试**：新增 `t42-render-config`（缺省/非法值/单项合并/预设/导出导入/真实 serve API）、`t43-render-lifecycle`（20 次注入仅 1 视频/画布/回调、同源外观复用、隐藏恢复、换源、10 次 200ms 过渡切换、DPR 变化、重置幂等、多窗口隔离）、`t44-render-fallback`（缺 rVFC、着色器/上传/预算/2 秒冻结/上下文丢失、失败锁与重试、视频源失败显示缓存封面）、`t45-render-panel`（两套皮肤、0–24px 模糊预览不叠加双重模糊、昼夜刷新、回包乱序、离线恢复、旧响应不覆盖）；均串入 `npm test`。
+- **基准工具**：`npm run bench:wallpaper -- --self-test` / `--media <video>`。自建随机本地端口与一次性浏览器配置，显式 `--cdp` 或自启隔离浏览器，绝不自动连接客户端窗口；按 S/A/B/C/D 分组采集帧间隔 P50/P95/P99、长帧比例、输入到下次绘制延迟、长任务、`getVideoPlaybackQuality` 丢帧增量与引擎绘制/上传/跳帧计数，输出到 `test/out/webgl2/`。结论记录在 `reports/wallpaper-webgl2-benchmark.md`（本机 60Hz 封顶，暂无可重复收益；auto 保持关闭）。
 
 ## 6.5.1 — 动态壁纸播放优化 · 面板二级目录 · 文件树/Prism 修复 · macOS 兼容
 
