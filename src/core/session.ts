@@ -8,7 +8,7 @@ import { applyToZCode, buildPayload, DEFAULT_CONFIG, loadWallpaper, resetZCode, 
 import { dataDir, loadConfig, saveConfig } from "./launch.js";
 import { normalizePrism, type PrismConfig } from "./prism.js";
 import { mergeWallpaperRender, mergeWallpaperEffects, type WallpaperRenderConfig, type WallpaperEffectsConfig } from "./wallpaperRender.js";
-import { target } from "./target.js";
+import { serviceName, target } from "./target.js";
 import { detectWallpaperType } from "./wallpaperType.js";
 import { importScene, MissingDependencyError, type SceneImportResult } from "./scenePipeline.js";
 import { getInstallGuide } from "./dependencyCheck.js";
@@ -44,10 +44,30 @@ export interface ApplyOptions {
   hybridRender?: boolean;
 }
 
+async function notifyCodexService(config: Partial<BeautifyConfig>, action = "refresh"): Promise<number | undefined> {
+  if (target().id !== "codex") return;
+  const token = serveMediaToken();
+  if (!token) return;
+  const api = "http://127.0.0.1:" + (config.apiPort ?? target().apiPort);
+  try {
+    const health = await fetch(api + "/api/health", { signal: AbortSignal.timeout(1200), redirect: "error" });
+    const info = await health.json() as { service?: string, cdpPort?: number };
+    if (info.service !== "codex-beautify" || info.cdpPort !== (config.port ?? target().cdpPort)) return;
+    const response = await fetch(api + "/api/" + action, {
+      method: "POST", headers: {"X-Beautify-Token":token}, redirect:"error", signal:AbortSignal.timeout(15000),
+    });
+    if (response.ok) return Number((await response.json() as {windows?: number}).windows ?? 0);
+  } catch { return undefined; }
+}
+
+async function applyStored(config: BeautifyConfig) {
+  return await notifyCodexService(config) || applyToZCode(config, await buildPayloadFromConfig(config));
+}
+
 /** Applies (or refreshes) the theme using the stored config. */
 export async function reapplyStored(): Promise<number> {
   const config = mergedConfig();
-  return applyToZCode(config, await buildPayloadFromConfig(config));
+  return applyStored(config);
 }
 
 export async function applyWallpaper(imagePath: string, opts: ApplyOptions): Promise<{ windows: number; config: BeautifyConfig }> {
@@ -63,7 +83,7 @@ export async function applyWallpaper(imagePath: string, opts: ApplyOptions): Pro
   }
 
   const stored = loadConfig();
-  const config: BeautifyConfig = { ...baseConfig(opts, stored), mediaType: "image", sceneHash: undefined };
+  const config: BeautifyConfig = { ...baseConfig(opts, stored), mediaType: "image", sceneHash: undefined, sceneVideoUrl: undefined };
 
   // Keep a copy of the wallpaper inside the data dir so the theme survives
   // the original file being moved/deleted.
@@ -71,13 +91,14 @@ export async function applyWallpaper(imagePath: string, opts: ApplyOptions): Pro
   const dest = path.join(dataDir(), "wallpaper" + path.extname(abs).toLowerCase());
   if (dest !== abs) fs.copyFileSync(abs, dest);
 
+  config.wallpaperPath = dest;
   const assets = await loadWallpaper(dest);
   const payload = buildPayload(config, assets, serveMediaToken());
   // Persist first: even if the app is not running yet, `launch` + `refresh_theme`
   // can pick the stored theme up later.
-  saveConfig({ ...config, wallpaperPath: dest });
+  saveConfig(config);
 
-  const windows = await applyToZCode(config, payload);
+  const windows = await notifyCodexService(config) || await applyToZCode(config, payload);
   return { windows, config };
 }
 
@@ -96,7 +117,7 @@ export async function applyColorsOnly(opts: ApplyOptions): Promise<number> {
   const stored = loadConfig();
   const config = baseConfig(opts, stored);
   saveConfig(config);
-  return applyToZCode(config, await buildPayloadFromConfig(config));
+  return applyStored(config);
 }
 
 /** Merges ApplyOptions over the stored config (CLI/MCP flags win). Exported
@@ -187,7 +208,7 @@ export async function applySceneWallpaper(
   if (!served) {
     console.warn(
       "scene loop stored, but serve is not running — applying the poster frame as a static wallpaper.\n" +
-        "Run `zcode-beautify serve --detach` and `refresh_theme` to enable motion.",
+        "Run `" + serviceName() + " serve --detach` and `refresh_theme` to enable motion.",
     );
     const assets = await loadWallpaper(scene.posterPath);
     const payload = buildPayload({ ...next, sceneVideoUrl: undefined }, assets, serveMediaToken());
@@ -195,7 +216,7 @@ export async function applySceneWallpaper(
     return { windows, config: next, scene, served: false };
   }
 
-  const windows = await applyToZCode(next, await buildPayloadFromConfig(next));
+  const windows = await applyStored(next);
   return { windows, config: next, scene, served: true };
 }
 
@@ -203,7 +224,7 @@ async function isServeAlive(apiPort: number): Promise<boolean> {
   try {
     const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`, { signal: AbortSignal.timeout(1200) });
     const body = (await res.json()) as { service?: string; target?: string };
-    return body?.service === "zcode-beautify" && (body.target ?? "zcode") === target().id;
+    return body?.service === serviceName() && (body.target ?? "zcode") === target().id;
   } catch {
     return false;
   }
@@ -213,7 +234,9 @@ export { MissingDependencyError, getInstallGuide };
 
 export async function resetAppearance(port?: number): Promise<number> {
   const stored = loadConfig();
-  await resetZCode(port ?? stored.port ?? DEFAULT_CONFIG.port);
+  const cleared = await notifyCodexService({ ...stored, port: port ?? stored.port }, "reset");
+  if (cleared !== undefined) return cleared;
+  await resetZCode(port ?? stored.port ?? target().cdpPort);
   // Match the serve-side reset contract: keep a backup for /api/restore (a
   // Prism-only look is restorable even without a wallpaper), clear the
   // wallpaper fields, and leave Prism. normalizePrism keeps the other options

@@ -1,6 +1,6 @@
 {
   "name": "zcode-beautify",
-  "version": "6.5.2",
+  "version": "6.5.3",
   "description": "Open-source beautification plugin for the ZCode desktop client: dynamic wallpapers (Wallpaper Engine scenes / videos) as seamless looping backgrounds + Material Design 3 (Monet) dynamic theming via CDP injection, with a live settings panel.",
   "type": "module",
   "license": "MIT",
@@ -11,12 +11,29 @@
   "bin": {
     "zcode-beautify": "dist/cli.js"
   },
+  "workspaces": ["apps/zcode", "apps/codex", "apps/workbuddy"],
   "scripts": {
+    "build:zcode": "node scripts/host.mjs build zcode",
+    "package:zcode": "node scripts/host.mjs package zcode",
+    "install:zcode": "node scripts/host.mjs install zcode",
+    "build:codex": "node scripts/host.mjs build codex",
+    "package:codex": "node scripts/host.mjs package codex",
+    "install:codex": "node scripts/host.mjs install codex",
+    "build:workbuddy": "node scripts/host.mjs build workbuddy",
+    "package:workbuddy": "node scripts/host.mjs package workbuddy",
+    "install:workbuddy": "node scripts/host.mjs install workbuddy",
+    "build:all": "node scripts/host.mjs build all",
+    "package:all": "node scripts/host.mjs package all",
+    "release:check": "node scripts/release.mjs check",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "test:release": "node test/release.mjs",
+    "test:hosts": "node test/host-distributions.mjs",
+    "test:codex": "node scripts/test-codex.mjs",
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
     "bundle": "npm run build && node scripts/bundle.mjs",
     "record-install": "node scripts/record-install.mjs",
-    "test": "tsx test/t11-panel-ui.ts && tsx test/t12-inject-pipeline.ts && tsx test/t13-serve-smoke.ts && tsx test/t14-bubble-merge.ts && tsx test/t16-spinner-look.ts && tsx test/t18-sidebar-dim.ts && tsx test/t19-update-check.ts && tsx test/t20-spinner-isolation.ts && tsx test/t21-spinner-slots.ts && tsx test/t22-elapsed-decimal.ts && tsx test/t23-workbuddy-target.ts && tsx test/t24-drag-resize.ts && tsx test/t26-changelog.ts && tsx test/t27-optin-gate.ts && tsx test/t28-component-look.ts && tsx test/t29-chat-load.ts && tsx test/t30-session-hover.ts && tsx test/t31-bubble-studio.ts && tsx test/t32-list-paging.ts && tsx test/t33-fab-look.ts && tsx test/t34-title-cites.ts && tsx test/t35-plugin-disable.ts && tsx test/t36-record-install.ts && tsx test/t37-overlay.ts && tsx test/t38-zcode4.ts && tsx test/t39-prism.ts && tsx test/t40-platform-compat.ts && tsx test/t41-playback-lifecycle.ts && tsx test/t42-render-config.ts && tsx test/t43-render-lifecycle.ts && tsx test/t44-render-fallback.ts && tsx test/t45-render-panel.ts && tsx test/t46-wasm-kernel.ts && tsx test/t47-particle-effect.ts",
+    "test": "tsx test/t11-panel-ui.ts && tsx test/t12-inject-pipeline.ts && tsx test/t13-serve-smoke.ts && tsx test/t14-bubble-merge.ts && tsx test/t16-spinner-look.ts && tsx test/t18-sidebar-dim.ts && tsx test/t19-update-check.ts && tsx test/t20-spinner-isolation.ts && tsx test/t21-spinner-slots.ts && tsx test/t22-elapsed-decimal.ts && tsx test/t23-workbuddy-target.ts && tsx test/t24-drag-resize.ts && tsx test/t26-changelog.ts && tsx test/t27-optin-gate.ts && tsx test/t28-component-look.ts && tsx test/t29-chat-load.ts && tsx test/t30-session-hover.ts && tsx test/t31-bubble-studio.ts && tsx test/t32-list-paging.ts && tsx test/t33-fab-look.ts && tsx test/t34-title-cites.ts && tsx test/t35-plugin-disable.ts && tsx test/t36-record-install.ts && tsx test/t37-overlay.ts && tsx test/t38-zcode4.ts && tsx test/t39-prism.ts && tsx test/t40-platform-compat.ts && tsx test/t41-playback-lifecycle.ts && tsx test/t42-render-config.ts && tsx test/t43-render-lifecycle.ts && tsx test/t44-render-fallback.ts && tsx test/t45-render-panel.ts && tsx test/t46-wasm-kernel.ts && tsx test/t47-particle-effect.ts && tsx test/t48-theme-session.ts && tsx test/t49-assets.ts && tsx test/t50-config-lock.ts",
     "package": "node scripts/package.mjs",
     "bench:wallpaper": "tsx test/bench-wallpaper.ts",
     "build:wasm": "node scripts/build-wasm.mjs"

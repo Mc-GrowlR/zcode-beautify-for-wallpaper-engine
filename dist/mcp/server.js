@@ -1,15 +1,15 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 import {
-  spawnServeDetached
-} from "./chunks/chunk-YXVM5YBY.js";
-import {
   normalizeBubbleLook
-} from "./chunks/chunk-5BOTHPHD.js";
+} from "./chunks/chunk-OMUYYJ43.js";
 import {
   BUBBLE_SELECTOR_PREVIEW,
   PRISM_PRESETS,
   bubbleRecipes
-} from "./chunks/chunk-BKUCR74S.js";
+} from "./chunks/chunk-GZ34K2E2.js";
+import {
+  spawnServeDetached
+} from "./chunks/chunk-IH5YJXXP.js";
 import {
   detectWallpaperType
 } from "./chunks/chunk-GGDNSB2C.js";
@@ -19,10 +19,12 @@ import {
   ensureExperimentalGate,
   experimentalEnabled,
   loadConfig
-} from "./chunks/chunk-WCNQY6IP.js";
+} from "./chunks/chunk-WKPUPYNZ.js";
 import {
+  serviceName,
   target
-} from "./chunks/chunk-JA44KXVF.js";
+} from "./chunks/chunk-BHZ63V5U.js";
+import "./chunks/chunk-MWBJPM45.js";
 import {
   __commonJS,
   __export,
@@ -36482,6 +36484,7 @@ import os from "node:os";
 import path from "node:path";
 var PLUGIN_NAMES = ["zcode-beautify", "zcode-beautify-workbuddy"];
 var HOST_CONFIG_ENV = {
+  codex: "CODEX_BEAUTIFY_HOST_CONFIG",
   zcode: "ZCODE_BEAUTIFY_HOST_CONFIG",
   workbuddy: "WORKBUDDY_BEAUTIFY_HOST_CONFIG"
 };
@@ -36550,6 +36553,8 @@ function samePath(a, b) {
 }
 function hostPluginState(options = {}) {
   const targetId = options.targetId ?? target().id;
+  if (targetId === "codex")
+    return { known: false, enabled: true };
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
   const cwd = options.workingDirectory ?? process.cwd();
@@ -37093,7 +37098,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-2ADNDZA2.js");
+var loadSession = () => import("./chunks/session-2ARAORGV.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37156,14 +37161,15 @@ function bootstrapServe() {
     }
     const apiPort = cfg.apiPort ?? target().apiPort;
     spawnServeDetached(apiPort, cliJs);
-    import("./chunks/overlay-5EN36Z3H.js").then((m) => m.autoHealOverlay()).catch(() => {
-    });
+    if (target().id === "zcode")
+      import("./chunks/overlay-3EOIH6JA.js").then((m) => m.autoHealOverlay()).catch(() => {
+      });
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1e3) })}`);
     }
-    if (!claimLauncherCheck())
+    if (target().id === "codex" || !claimLauncherCheck())
       return;
-    import("./chunks/launchers-RARESG7P.js").then((m) => m.repairLaunchers({ port: loadConfig().port ?? target().cdpPort }).then((report) => {
+    import("./chunks/launchers-32FLYE64.js").then((m) => m.repairLaunchers({ port: loadConfig().port ?? target().cdpPort }).then((report) => {
       if (report.error) {
         releaseLauncherCheck();
         console.error(`launcher check failed: ${report.error}`);
@@ -37227,7 +37233,7 @@ Re-enable zcode-beautify there (then restart the client) before using its tools.
   };
 }
 var server = new McpServer({
-  name: "zcode-beautify",
+  name: serviceName(),
   version: VERSION
 });
 server.server.oninitialized = () => {
@@ -37242,10 +37248,28 @@ bootstrapFallback.unref?.();
 var APP = target().appName;
 var rawRegister = server.registerTool.bind(server);
 server.registerTool = ((name, meta3, handler) => {
+  if (target().id === "codex" && name === "repair_launchers")
+    return;
+  if (APP === "Codex") {
+    if (name === "apply_options") {
+      meta3.description = "Tune the Codex desktop wallpaper, color palette, composer, message column, activity icon or chat bubbles. Omitted fields stay unchanged.";
+      const fields = meta3.inputSchema;
+      for (const key of Object.keys(fields)) {
+        if (/^(spinner$|chat_session_hover|chat_title_cites|chat_hide_elapsed_decimal|list_)/.test(key))
+          delete fields[key];
+      }
+    }
+    if (name === "enable_experimental")
+      meta3.description = "Opt in and start the local service. Codex must be launched with the unauthenticated loopback CDP port. Shortcuts remain unchanged.";
+    if (name === "disable_experimental") {
+      meta3.description = "Stop the service and remove injected styles. Quit and reopen Codex normally to close its CDP port.";
+      meta3.inputSchema = {};
+    }
+  }
   const branded = APP === "ZCode" ? meta3 : {
     ...meta3,
     title: typeof meta3.title === "string" ? meta3.title.replace(/ZCode/g, APP) : meta3.title,
-    description: typeof meta3.description === "string" ? meta3.description.replace(/ZCode/g, APP) : meta3.description
+    description: typeof meta3.description === "string" ? meta3.description.replace(/ZCode/g, APP).replace(/zcode-beautify/g, serviceName()) : meta3.description
   };
   const guarded = name === "beautify_status" || name === "disable_experimental" ? handler : async (...args) => {
     const host = hostPluginState();
@@ -37325,7 +37349,7 @@ server.registerTool("import_scene_wallpaper", {
           stages.push(stage);
       }
     });
-    const notes = served ? "Loop is streaming from the serve media endpoint." : "serve is not running: the poster frame is applied as a static wallpaper. Run `zcode-beautify serve --detach`, then `refresh_theme`, to get motion.";
+    const notes = served ? "Loop is streaming from the serve media endpoint." : "serve is not running: the poster frame is applied as a static wallpaper. Run `" + serviceName() + " serve --detach`, then `refresh_theme`, to get motion.";
     return {
       content: [{
         type: "text",
@@ -37574,14 +37598,16 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-CMADGG2Z.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-5O3PVR54.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
       spawnServeDetached2(r.apiPort, cliJs);
     const lines = ["Experimental CDP injection ENABLED (consent recorded in the plugin config)."];
     const report = r.launchers;
-    if (!report || report.error) {
+    if (APP === "Codex") {
+      lines.push("Shortcuts are unchanged. Save work, quit the desktop client and run codex-beautify launch to open the local debugging port.");
+    } else if (!report || report.error) {
       lines.push(`Launch entries could not be updated: ${report?.error ?? "unknown error"}`);
     } else {
       const updated = report.fixes.filter((f) => f.status === "updated");
@@ -37589,7 +37615,7 @@ server.registerTool("enable_experimental", {
       for (const f of updated)
         lines.push(`  ${f.path}`);
     }
-    lines.push("If the client is running without the debug port, fully quit it (including any tray icon) and start it again from a shortcut \u2014 the service starts on its own. Then `refresh_theme` applies the stored look.", "Security: the CDP port binds 127.0.0.1 but is unauthenticated \u2014 any local process can attach to the renderer. `disable_experimental` rolls everything back.");
+    lines.push("Use `refresh_theme` once the desktop client is running with the debug port.", "Security: the CDP port binds 127.0.0.1 but is unauthenticated \u2014 any local process can attach to the renderer. `disable_experimental` rolls everything back.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
   } catch (err) {
     return { content: [{ type: "text", text: `Failed: ${err.message}` }], isError: true };
@@ -37604,7 +37630,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-CMADGG2Z.js");
+    const { disableExperimental } = await import("./chunks/experimental-5O3PVR54.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {
@@ -37616,7 +37642,7 @@ server.registerTool("disable_experimental", {
     }
     lines.push("Experimental mode disabled \u2014 no service start, no launch-entry self-heal.");
     const report = r.launchers;
-    if (report) {
+    if (report?.supported) {
       if (report.error) {
         lines.push(`Launch entries could not be cleaned: ${report.error}`);
       } else {
@@ -37643,7 +37669,7 @@ server.registerTool("repair_launchers", {
   try {
     const mode = action ?? "add";
     const port = loadConfig().port ?? target().cdpPort;
-    const { repairLaunchers } = await import("./chunks/launchers-RARESG7P.js");
+    const { repairLaunchers } = await import("./chunks/launchers-32FLYE64.js");
     const report = await repairLaunchers({ port, action: mode, dryRun: dry_run });
     if (report.error) {
       return { content: [{ type: "text", text: `Could not scan launch entries: ${report.error}` }], isError: true };

@@ -2,11 +2,63 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
+## 按客户端选择安装包
+
+在 [GitHub Releases](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases) 打开所需版本的 **Assets**，只下载对应客户端的 ZIP。以该版本实际附件为准。若没有对应包，可按下文从源码安装。
+
+| 桌面客户端 | ZIP 文件 | 解压后的插件目录 |
+| --- | --- | --- |
+| ZCode | `zcode-beautify-<version>.zip` | `zcode-beautify/` |
+| Codex Desktop | `codex-beautify-<version>.zip` | `codex-beautify/` |
+| WorkBuddy | `workbuddy-beautify-<version>.zip` | `zcode-beautify-workbuddy/` |
+
+三端推荐 **Node.js 24 LTS**，最低 22.12.0。连接调试端口需要全局 `WebSocket`。Codex Desktop 对应 Microsoft Store 桌面应用（`ChatGPT.exe`），不支持 Codex 命令行程序。
+
+附件 `README.md` 是该版快速安装说明。可选的 `skill-pack-v<version>.zip` 是通用技能包，不属于桌面安装包。
+
+**校验下载**　将同一版本的 `SHA256SUMS.txt` 和 ZIP 放在同一目录。在该目录打开 PowerShell，把示例文件名替换为实际下载的文件名。仅当两行 SHA-256 值一致时再解压，比较时忽略大小写。
+
+```powershell
+$zip = "codex-beautify-6.5.3.zip"
+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+Select-String -LiteralPath ./SHA256SUMS.txt -SimpleMatch $zip
+```
+
+将整个 ZIP 解压到新目录，保留隐藏的插件清单和所有子目录。每个包固定一个客户端，请勿混装或通过 `--target` 切换。发布包无需运行 `npm install`。
+
+**Windows 版 Codex**　将 ZIP 解压到长期保留的位置，双击 `Install-Codex-Beautify.cmd`。安装程序在桌面创建「Codex 美化版」，遇到同名冲突不会覆盖。原图标和 MCP 授权不变。安装时会运行 `node dist/cli.js doctor`，只读检查本包版本、服务来源、调试窗口和面板。
+
+默认不启动，非交互安装也不会自动启动。若要立即使用，请保存工作，自行完全退出普通模式的 Codex（包括系统托盘），在安装提示中输入 `y`。安装程序会运行 `start` 并等待面板确认。也可跳过，稍后双击「Codex 美化版」。安装程序不会强制结束进程。如遇旧服务或端口冲突，请参阅 [Codex 安装指南](apps/codex/README.md)。
+
+手动启动时，保存工作并完全退出客户端，进入表中对应目录运行 `node dist/cli.js start`。Windows 版 Codex 也可双击 `Start-Codex-Beautify.cmd`，默认使用本机 CDP 9444 和设置服务 9445。
+
+**启动权限**　`start` 会启动或连接客户端并开启本地设置服务。ZCode 和 WorkBuddy 还会检查并可能修改当前用户的启动项。Codex 保留原快捷方式。CDP 端口无需认证，本机其他进程可控制该窗口。仅在可信设备上使用，请勿转发端口。
+
+### 从源码安装一个客户端
+
+源码开发请用最新的 Node.js 24 LTS（此系列的 `jsdom` 依赖要求 ≥24.15.0）。在源码根目录运行 `npm ci`，然后只执行以下命令中的一条。
+
+```sh
+npm run install:zcode -- --dest ./scratch/plugins
+npm run install:codex -- --dest ./scratch/plugins
+npm run install:workbuddy -- --dest ./scratch/plugins
+```
+
+`--dest` 指定父目录。脚本构建所选客户端，并按清单名创建上表中的子目录，遇到同名路径即停止。解压和源码安装都不会自动注册插件或启用 MCP。需要智能体工具时，请按对应插件的 README 在宿主中完成加载。
+
+Windows 上 `npm run install:codex -- --dest <parent>` 复制文件后会执行同样的桌面快捷方式安装和检查。加 `--files-only` 可仅复制文件。构建、打包、其他平台和其他客户端均不会创建该入口。
+
+维护者在源码根目录运行 `npm run release:prepare` 准备本地发布文件。三端安装包路径为 `release/<host>-beautify-<version>.zip`，版本取自插件清单。在 GitHub Actions 中手动运行 Release 工作流只会演练，不会发布。推送与项目版本一致的新标签 `v<major>.<minor>.<patch>` 后，工作流通过检查即自动发布。详见 [Monorepo 构建与测试指南](docs/monorepo.md)。
+
+## ZCode 与 WorkBuddy 原有使用说明
+
+> 下文的目标切换示例仅适用于仓库原有的共享 `dist/cli.js` 入口。独立包固定宿主，请使用上面的启动步骤。
+
 [Logocceai/zcode-beautify](https://github.com/Logocceai/zcode-beautify) 的 fork，由 [Mc-GrowlR](https://github.com/Mc-GrowlR) 持续维护——功能开发在本仓库进行（完整演进史见 [CHANGES.md](CHANGES.md)，0.3.0 → 6.1.x）。
 
-美化 **ZCode 桌面客户端**：任意图片——或任意**视频 / Wallpaper Engine 场景壁纸**——一键设为背景壁纸，并用 Material Design 3（莫奈取色）动态配色适配整个 UI；还能美化聊天区（消息气泡、对话列宽度与拖拽调宽、大会会话流畅模式、会话底部加载图标、输入框透明度）——并附带实时悬浮设置面板。在上游基础上，本 fork 新增：动态壁纸（WE 场景 / 视频导入与无缝循环）、本机 Wallpaper Engine 壁纸库浏览器、定时轮播方案、聊天区全套改样式、ZCode 3.18 / 4.0 适配，以及双客户端支持（ZCode + WorkBuddy）。
+美化 **ZCode 桌面客户端**：任意图片——或任意**视频 / Wallpaper Engine 场景壁纸**——一键设为背景壁纸，并用 Material Design 3（莫奈取色）动态配色适配整个 UI；还能美化聊天区（消息气泡、对话列宽度与拖拽调宽、大会会话流畅模式、会话底部加载图标、输入框透明度）——并附带实时悬浮设置面板。在上游基础上，本 fork 新增：动态壁纸（WE 场景 / 视频导入与无缝循环）、本机 Wallpaper Engine 壁纸库浏览器、定时轮播方案、聊天区全套改样式、ZCode 3.18 / 4.0 适配，以及ZCode、Codex 和 WorkBuddy 三端独立安装包。
 
-> 🧩 **0.5.0 起同时支持 WorkBuddy 桌面客户端**：加 `--target workbuddy`（或使用仓库内 `.codebuddy-plugin` 清单，已内置 `BEAUTIFY_TARGET=workbuddy`）即可把壁纸与莫奈配色注入 WorkBuddy。两个客户端的 CDP 端口（9222 / 9333）、控制 API 端口（9223 / 9334）、数据目录、启动项全部隔离，可同时开着互不干扰。WorkBuddy 使用其 `--wb-*` 设计变量族取色；气泡 / 消息流宽度 / 运行中图标这些聊天区增强仍为 ZCode 专属（绑定 ZCode 的 DOM），WorkBuddy 上面板会自动隐藏对应页签。
+> 🧩 **0.5.0 起同时支持 WorkBuddy 桌面客户端**：仓库共享入口加 `--target workbuddy`（或使用仓库内 `.codebuddy-plugin` 清单，已内置 `BEAUTIFY_TARGET=workbuddy`）即可把壁纸与莫奈配色注入 WorkBuddy。两个客户端的 CDP 端口（9222 / 9333）、控制 API 端口（9223 / 9334）、数据目录、启动项全部隔离，可同时开着互不干扰。WorkBuddy 使用其 `--wb-*` 设计变量族取色；气泡 / 消息流宽度 / 运行中图标这些聊天区增强仍为 ZCode 专属（绑定 ZCode 的 DOM），WorkBuddy 上面板会自动隐藏对应页签。
 
 > 📷 欢迎贡献截图——向 `docs/screenshot.png` 提 PR 即可。
 
@@ -80,12 +132,12 @@ WorkBuddy 与 ZCode 同为 Electron 客户端，但配色体系不同：它由�
 
 ## 环境要求
 
-- Node.js ≥ 20，已加入 PATH。
-- **ZCode 或 WorkBuddy** 桌面客户端（Windows / macOS / Linux）。用 `--target workbuddy` 切换到 WorkBuddy；不传时默认 ZCode。
+- Node.js 24 LTS（最低 22.12.0），已加入 PATH。
+- **ZCode 或 WorkBuddy** 桌面客户端（Windows / macOS / Linux）。
 - 动态壁纸（可选）：**Wallpaper Engine**（Steam）与 **ffmpeg ≥ 5.0**——两者均自动检测，缺失时面板会给出安装引导。捕获依赖 Desktop Duplication API，场景导入仅限 **Windows**；普通视频只需 ffmpeg，静态图片壁纸全平台可用。
 - **macOS / Linux 说明**：ffmpeg 在 `PATH` 中查找，macOS 上额外查找 `/opt/homebrew/bin` 与 `/usr/local/bin`（从 Dock 启动的应用不继承终端的 PATH）；`ZCODE_BEAUTIFY_FFMPEG` 可直接指定。客户端在 `/Applications` 与 `~/Applications` 中查找，装在别处时用 `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH` 指向其 `.app`。
 
-## 两种包，都可以直接把链接扔给 AI 安装
+## ZCode 插件安装与通用技能包
 
 只需把 <https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine> 交给你的 AI 智能体——它会 clone 仓库并按其中的说明执行。选对包：
 
@@ -103,7 +155,7 @@ https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine
 把这个美化插件安装到我的 ZCode 桌面客户端，按仓库中的 INSTALL-FOR-AI.md 执行。
 ```
 
-离线环境？两种包都在 [Releases 页面](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases) 附有 zip。
+离线使用前，请先下载对应客户端的 ZIP。通用技能包可从源码的 `skill-pack/` 目录获取。
 
 ## 安装（手动路径）
 
@@ -163,7 +215,7 @@ node dist/cli.js serve --detach --target workbuddy
 node dist/cli.js apply "D:\pictures\wallpaper.jpg" --target workbuddy --dim 25
 ```
 
-也可以直接用环境变量固定目标，省掉每条命令的 `--target`：
+仅仓库共享入口可用以下环境变量选择客户端，省去每条命令的 `--target`。
 
 ```bash
 set BEAUTIFY_TARGET=workbuddy        # PowerShell: $env:BEAUTIFY_TARGET="workbuddy"
@@ -173,7 +225,7 @@ set BEAUTIFY_TARGET=workbuddy        # PowerShell: $env:BEAUTIFY_TARGET="workbud
 
 | 命令 | 用途 |
 |---|---|
-| `--target zcode\|workbuddy\|auto` | 全局参数：选择要美化的客户端（默认 zcode；`auto` 按已安装的客户端推断），等价于环境变量 `BEAUTIFY_TARGET` |
+| `--target zcode\|workbuddy\|auto` | 仅仓库共享入口可用。选择要美化的客户端（默认 zcode；`auto` 按已安装的客户端推断），等价于环境变量 `BEAUTIFY_TARGET` |
 | `enable` | 显式开启实验性 CDP 注入：记录同意、为启动项补上 CDP flag、启动本地服务 |
 | `disable [--keep-launchers]` | 关闭并回滚：清除注入外观（含渲染器本地缓存）、停止服务、从启动项剥离 flag（`--keep-launchers` 保留 flag） |
 | `launch [--port N]` | 以调试端口启动客户端（需先完全退出）；ZCode 默认 9222，WorkBuddy 默认 9333 |
@@ -261,7 +313,7 @@ npm run bundle   # 预构建单文件产物（仓库随附）
 
 ## 技能包（`skill-pack/`）
 
-`skill-pack/` 是一份自包含、平台无关的 AI 编码智能体技能包（Claude、DeepSeek、Codex、豆包……均可）：把文件夹交给任意智能体，它就能为**任意** Electron 应用重建这套美化能力——CDP 通道、MD3 取色、注入模板、实时调参 API，以及来自实战的踩坑清单。与本仓库同步版本。可从 [Releases 页面](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases)下载 zip，或直接阅读 [`skill-pack/SKILL.md`](skill-pack/SKILL.md)。
+`skill-pack/` 是一份自包含、平台无关的 AI 编码智能体技能包（Claude、DeepSeek、Codex、豆包……均可）：把文件夹交给任意智能体，它就能为**任意** Electron 应用重建这套美化能力——CDP 通道、MD3 取色、注入模板、实时调参 API，以及来自实战的踩坑清单。与本仓库同步版本。详见 [`skill-pack/SKILL.md`](skill-pack/SKILL.md)。
 
 ## 实验性 opt-in（CDP 注入）
 

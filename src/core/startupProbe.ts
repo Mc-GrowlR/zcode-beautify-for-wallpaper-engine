@@ -14,7 +14,7 @@
  * a missing anchor must never hold the enhancement back forever.
  */
 
-export type StartupProbe = "zcode-body-class" | "workbuddy-skeleton";
+export type StartupProbe = "zcode-body-class" | "workbuddy-skeleton" | "codex-skeleton";
 
 /** JS source defining `inStartupScreen()`; paste it into an IIFE template. */
 export function startupProbeJs(probe: StartupProbe): string {
@@ -25,6 +25,16 @@ export function startupProbeJs(probe: StartupProbe): string {
       if (sk && sk.offsetParent !== null && (sk.textContent || '').length > 0) return true;
       var wbRoot = document.querySelector('#root');
       return !wbRoot || wbRoot.childElementCount === 0;
+    }
+    if (${JSON.stringify(probe)} === 'codex-skeleton') {
+      var cx = document.querySelector('#codex-splash, [data-codex-loading], .codex-loading');
+      if (cx) {
+        try {
+          var cxcs = getComputedStyle(cx);
+          if (cxcs.display !== 'none' && cxcs.visibility !== 'hidden' && Number(cxcs.opacity || '1') > 0.05) return true;
+        } catch (e) {}
+      }
+      return false;
     }
     var cls = document.body.className || '';
     if (/zcode-startup/.test(cls)) return !/ready/.test(cls);

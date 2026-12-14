@@ -8,20 +8,23 @@
  * actually supports.
  *
  * Targets:
+ *   codex     — Codex desktop client (ChatGPT-family `--app-*` /
+ *               `--color-token-*` tokens).
  *   zcode     — ZCode desktop client (Tailwind v4 `--color-*` tokens).
  *   workbuddy — WorkBuddy desktop client (`--wb-*` design tokens, CodeBuddy
  *               plugin format `.codebuddy-plugin/`).
  *
  * The active target is picked once per process from, in order:
- *   --target <id>  →  BEAUTIFY_TARGET env  →  auto-detect.
+ *   --target <id>  →  BEAUTIFY_TARGET env  →  ZCode.
  */
 
+import { codexWindowsCandidates } from "./codexWindows.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type TargetId = "zcode" | "workbuddy";
+export type TargetId = "codex" | "zcode" | "workbuddy";
 
 export interface AppTarget {
   id: TargetId;
@@ -33,7 +36,7 @@ export interface AppTarget {
   /** macOS counterpart: a .app bundle or the executable inside it. */
   macExeEnvVar: string;
   /** Where the theme/CSS variable family lives. */
-  tokens: "color" | "wb";
+  tokens: "color" | "wb" | "codex";
   /** Data dir for config/wallpapers; env override comes first. */
   dataDirEnvVars: string[];
   /** Default CDP debug port. Distinct per client so two running clients can
@@ -57,7 +60,7 @@ export interface AppTarget {
    */
   supportsChatUi: boolean;
   /** How to tell the app is still on its startup screen. */
-  startupProbe: "zcode-body-class" | "workbuddy-skeleton";
+  startupProbe: "zcode-body-class" | "workbuddy-skeleton" | "codex-skeleton";
   /** Per-user launcher entries worth keeping the CDP flag on. */
   launcher: {
     /** PowerShell wildcard matched against a shortcut's target path. */
@@ -200,6 +203,34 @@ function queryRegistryViaPowerShell(product: string): string | undefined {
   return undefined;
 }
 
+const CODEX: AppTarget = {
+  id: "codex",
+  appName: "Codex",
+  exeName: "Codex.exe",
+  exeEnvVars: ["CODEX_EXE_PATH"],
+  macExeEnvVar: "CODEX_APP_PATH",
+  tokens: "codex",
+  dataDirEnvVars: ["CODEX_BEAUTIFY_DATA_DIR"],
+  cdpPort: 9444,
+  apiPort: 9445,
+  defaultDataDir: () => path.join(os.homedir(), ".codex-beautify"),
+  rendererUrlIncludes: ["app://-/index.html", "app://-/", "webview/index.html"],
+  rendererTitles: [],
+  updaterUrlIncludes: [],
+  launchArgs: [
+    "--remote-debugging-address=127.0.0.1",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+  ],
+  supportsChatUi: true,
+  sidebarSelector: ".app-shell-left-panel, [data-sidebar-navigation-root]:not(.app-shell-left-panel *)",
+  startupProbe: "codex-skeleton",
+  launcher: {
+    shortcutMatch: "*Codex.exe",
+    registryKeys: [],
+  },
+};
+
 const ZCODE: AppTarget = {
   id: "zcode",
   appName: "ZCode",
@@ -269,12 +300,19 @@ const WORKBUDDY: AppTarget = {
   },
 };
 
-export const TARGETS: Record<TargetId, AppTarget> = { zcode: ZCODE, workbuddy: WORKBUDDY };
+export const TARGETS: Record<TargetId, AppTarget> = { codex: CODEX, zcode: ZCODE, workbuddy: WORKBUDDY };
+
+declare const __BEAUTIFY_HOST__: TargetId | undefined;
+export const builtHost = typeof __BEAUTIFY_HOST__ === "undefined" ? undefined : __BEAUTIFY_HOST__;
+
+export function serviceName(app = target()): string {
+  return app.id === "codex" ? "codex-beautify" : "zcode-beautify";
+}
 
 let activeId: TargetId | undefined;
 
 export function isTargetId(v: unknown): v is TargetId {
-  return v === "zcode" || v === "workbuddy";
+  return v === "codex" || v === "zcode" || v === "workbuddy";
 }
 
 /**
@@ -293,9 +331,11 @@ export function fallbackCdpPorts(app: AppTarget = target()): number[] {
 /** Executable candidates for a target, most specific first. */
 export function executableCandidates(app: AppTarget = target(), platform: NodeJS.Platform = process.platform): string[] {
   if (platform === "win32") {
+    if (app.id === "codex") return codexWindowsCandidates();
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
   if (platform === "darwin") return macCandidates(app);
+  if (app.id === "codex") return [];
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
 }
 
@@ -333,6 +373,7 @@ export function findExecutable(app: AppTarget = target()): string | undefined {
  * client that is actually installed.
  */
 export function resolveTargetId(requested?: string | TargetId): TargetId {
+  if (builtHost) return builtHost;
   if (isTargetId(requested)) return requested;
   if (requested === "auto") return detectTargetId();
   const env = process.env.BEAUTIFY_TARGET;

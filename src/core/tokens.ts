@@ -15,6 +15,7 @@
 
 import { argbToCss } from "./monet.js";
 import { target } from "./target.js";
+import { buildCodexOverrides, buildCodexTransparency } from "./codexTheme.js";
 import type { Theme } from "@material/material-color-utilities";
 
 export interface ThemeOptions {
@@ -29,6 +30,7 @@ const DARK_SURFACE_TONES = { lowest: 4, low: 10, container: 12, high: 17, highes
 
 export function buildVariableOverrides(theme: Theme, opts: ThemeOptions): string {
   if (target().tokens === "wb") return buildWorkbuddyOverrides(theme, opts);
+  if (target().tokens === "codex") return buildCodexOverrides(theme, opts);
   return `${rootBlock(theme, opts)}\n.dark{${tokenRows(theme, "dark", opts).join("")}}`;
 }
 
@@ -40,6 +42,7 @@ export function buildVariableOverrides(theme: Theme, opts: ThemeOptions): string
  */
 export function buildTransparencyOverrides(opts: { dim: number }): string {
   if (target().tokens === "wb") return buildWorkbuddyTransparency(opts);
+  if (target().tokens === "codex") return buildCodexTransparency(opts);
   return `:root,:host{${transparencyRows("light", opts).join("")}}\n.dark{${transparencyRows("dark", opts).join("")}}`;
 }
 

@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { dataDir, ensureExperimentalGate, loadConfig, saveConfig } from "./launch.js";
-import { fallbackCdpPorts, target } from "./target.js";
+import { fallbackCdpPorts, serviceName, target } from "./target.js";
 import { VERSION } from "../version.js";
 import type { RepairReport } from "./launchers.js";
 
@@ -35,13 +35,13 @@ export function spawnServeDetached(apiPort: number, cliJs: string): void {
     })
     .then((body) => {
       const h = body as { service?: string; target?: string };
-      if (h?.service !== "zcode-beautify" || (h.target ?? "zcode") !== target().id) {
+      if (h?.service !== serviceName() || (h.target ?? "zcode") !== target().id) {
         throw new Error("foreign service");
       }
     })
     .catch(() => {
       try {
-        const childEnv = { ...process.env };
+        const childEnv = { ...process.env, BEAUTIFY_TARGET: target().id };
         spawn(process.execPath, [cliJs, "serve", "--detach", "--api-port", String(apiPort)], {
           detached: true,
           stdio: "ignore",

@@ -2,11 +2,63 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
+## Choose your desktop client
+
+Open **Assets** for the version you want on [GitHub Releases](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases). Download the matching ZIP if listed. If the release lacks your package, use the source instructions below.
+
+| Desktop client | ZIP asset | Extracted plugin folder |
+| --- | --- | --- |
+| ZCode | `zcode-beautify-<version>.zip` | `zcode-beautify/` |
+| Codex Desktop | `codex-beautify-<version>.zip` | `codex-beautify/` |
+| WorkBuddy | `workbuddy-beautify-<version>.zip` | `zcode-beautify-workbuddy/` |
+
+Use **Node.js 24 LTS** for all three clients (minimum 22.12.0). The debugging connection requires a global `WebSocket`. Codex Desktop targets the Microsoft Store app (`ChatGPT.exe`). The Codex CLI is unsupported.
+
+The standalone `README.md` asset is the quick installation guide for that release. The optional `skill-pack-v<version>.zip` contains general-purpose agent skills, separate from the three desktop packages.
+
+**Verify your download** · Save `SHA256SUMS.txt` from the same release alongside the ZIP. Open PowerShell there and replace the example filename with your download. Extract only if both SHA-256 values match, ignoring case.
+
+```powershell
+$zip = "codex-beautify-6.5.3.zip"
+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+Select-String -LiteralPath ./SHA256SUMS.txt -SimpleMatch $zip
+```
+
+Extract the entire ZIP into a fresh directory, including hidden manifests and all subfolders. Each package targets one client. Keep packages separate. `--target` cannot switch clients. The ZIP needs no `npm install`.
+
+**Codex on Windows** · Extract the ZIP to a permanent folder and double-click `Install-Codex-Beautify.cmd`. It creates **Codex 美化版** on your desktop without overwriting conflicting shortcuts, changing the original icon or altering MCP permissions. It runs `node dist/cli.js doctor` to check the package version, service location, debug window and panel without changing them.
+
+Launch is optional and skipped in unattended installs. To start now, save your work, quit standard Codex including its tray icon, then enter `y` when prompted. Setup waits for panel confirmation and never kills processes. You can also use **Codex 美化版** later. If the service is outdated, belongs to another installation or uses different ports, see the [Codex guide](apps/codex/README.md).
+
+For manual startup, fully quit the client after saving your work and run `node dist/cli.js start` in the folder listed above. Codex also provides `Start-Codex-Beautify.cmd` and uses local ports 9444 for CDP and 9445 for settings by default.
+
+**Startup permissions** · `start` launches or attaches to the client and starts the local settings service. For ZCode and WorkBuddy it also checks and may update your user launch entries. Codex leaves shortcuts unchanged. Local processes can control the window through the unauthenticated CDP port. Use only on a trusted device and keep the port local.
+
+### Install one client from source
+
+For development, use the latest Node.js 24 LTS (`jsdom` requires 24.15.0 or later in this series). Run `npm ci` at the repository root, then choose one command below.
+
+```sh
+npm run install:zcode -- --dest ./scratch/plugins
+npm run install:codex -- --dest ./scratch/plugins
+npm run install:workbuddy -- --dest ./scratch/plugins
+```
+
+`--dest` specifies a parent directory. The installer builds the selected client and creates the manifest-named folder listed above. It stops if that path exists. Neither extraction nor source installation registers a plugin or enables MCP automatically. To use agent tools, follow the plugin README for your client.
+
+On Windows, `install:codex` runs the same shortcut setup and checks after copying files. Append `--files-only` to copy files only. Builds, packaging, other platforms and other clients skip this setup.
+
+Maintainers can run `npm run release:prepare` at the source root to prepare local archives at `release/<host>-beautify-<version>.zip`. Each manifest supplies the version. Running the Release workflow manually in GitHub Actions is a dry run. Pushing a new `v<major>.<minor>.<patch>` tag matching the project version triggers automatic publication after checks pass. See the [Monorepo build and test guide](docs/monorepo.md).
+
+## Existing ZCode and WorkBuddy workflows
+
+> Client selection below applies only to the original shared `dist/cli.js` in the repository. For fixed-client packages, follow the startup steps above.
+
 Fork of [Logocceai/zcode-beautify](https://github.com/Logocceai/zcode-beautify), actively maintained by [Mc-GrowlR](https://github.com/Mc-GrowlR) — this is where the feature development continues (see [CHANGES.md](CHANGES.md) for the full 0.3.0 → 6.1.x history).
 
-Beautify the **ZCode desktop client**: use any image — or any **video / Wallpaper Engine scene wallpaper** — as a background wallpaper and adapt the whole UI with Material Design 3 (Monet) dynamic color; restyle the chat area (message bubbles, conversation-column width & drag handles, a large-session smooth mode, the working-row loading icon, composer transparency) — plus a live settings panel for real-time tuning. On top of the upstream base this fork adds: dynamic wallpapers (WE scene / video import with seamless loops), the local Wallpaper Engine library browser, scheduled rotation playlists, the full chat-area restyling suite, ZCode 3.18 and 4.0 support, and dual-client coverage (ZCode + WorkBuddy).
+Beautify the **ZCode desktop client**: use any image — or any **video / Wallpaper Engine scene wallpaper** — as a background wallpaper and adapt the whole UI with Material Design 3 (Monet) dynamic color; restyle the chat area (message bubbles, conversation-column width & drag handles, a large-session smooth mode, the working-row loading icon, composer transparency) — plus a live settings panel for real-time tuning. On top of the upstream base this fork adds: dynamic wallpapers (WE scene / video import with seamless loops), the local Wallpaper Engine library browser, scheduled rotation playlists, the full chat-area restyling suite, ZCode 3.18 and 4.0 support, and separate desktop packages for ZCode, Codex and WorkBuddy.
 
-> 🧩 **Since 0.5.0 the same plugin also targets the WorkBuddy desktop client.** Pass `--target workbuddy` (or install it through the bundled `.codebuddy-plugin` manifest, which sets `BEAUTIFY_TARGET=workbuddy`): the wallpaper layer and Monet palette are re-mapped onto WorkBuddy's `--wb-*` design tokens. Ports (9222/9333 CDP, 9223/9334 API), data dirs and launcher entries are isolated per client, so both can run at once. Chat-area extras stay ZCode-only — they bind to ZCode's DOM, and the panel hides those tabs automatically under WorkBuddy.
+> 🧩 **Since 0.5.0 the same plugin also targets the WorkBuddy desktop client.** With the shared CLI, pass `--target workbuddy` (or install it through the bundled `.codebuddy-plugin` manifest, which sets `BEAUTIFY_TARGET=workbuddy`): the wallpaper layer and Monet palette are re-mapped onto WorkBuddy's `--wb-*` design tokens. Ports (9222/9333 CDP, 9223/9334 API), data dirs and launcher entries are isolated per client, so both can run at once. Chat-area extras stay ZCode-only — they bind to ZCode's DOM, and the panel hides those tabs automatically under WorkBuddy.
 
 > 📷 Screenshot welcome — PRs adding one to `docs/screenshot.png` are appreciated.
 
@@ -62,12 +114,12 @@ WorkBuddy paints a few shell containers with literal colors the `--wb-*` tokens 
 
 ## Requirements
 
-- Node.js ≥ 20 available on your PATH.
-- **ZCode** or **WorkBuddy** desktop client (Windows / macOS / Linux). Pass `--target workbuddy` to switch; ZCode is the default.
+- Node.js 24 LTS recommended (minimum 22.12.0) on your PATH.
+- **ZCode** or **WorkBuddy** desktop client (Windows / macOS / Linux).
 - For dynamic wallpapers (optional): **Wallpaper Engine** (Steam) and **ffmpeg ≥ 5.0** — both are auto-detected, and the panel shows install guidance when missing. Scene capture uses the Desktop Duplication API, so scene import is **Windows-only**; plain videos need only ffmpeg, and static image wallpapers work everywhere.
 - **macOS / Linux notes:** ffmpeg is looked up on `PATH` and, on macOS, additionally in `/opt/homebrew/bin` and `/usr/local/bin` (apps launched from the Dock do not inherit the shell's PATH); `ZCODE_BEAUTIFY_FFMPEG` overrides the lookup. The client is looked up in `/Applications` and `~/Applications` — `ZCODE_APP_PATH` / `WORKBUDDY_APP_PATH` point at its `.app` bundle when installed elsewhere.
 
-## Two packages, both installable by handing an AI the link
+## ZCode installation and the general-purpose skill pack
 
 Give your AI agent just <https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine> — it
 clones the repo and follows the instructions inside. Pick the right one:
@@ -87,8 +139,7 @@ Install this beautify plugin into my ZCode desktop client. Follow
 INSTALL-FOR-AI.md in the repository.
 ```
 
-Offline? Both packages are attached to the
-[releases page](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases) as zips.
+For offline use, download the matching client ZIP in advance. The general-purpose skill pack is available under `skill-pack/` in the source tree.
 
 ## Install (manual paths)
 
@@ -135,7 +186,7 @@ You can also just type `/beautify <image path>` in ZCode and let the agent do it
 
 | Command | Purpose |
 |---|---|
-| `--target zcode\|workbuddy\|auto` | Global flag: pick the client to beautify (default `zcode`, `auto` detects the installed one); same as the `BEAUTIFY_TARGET` env var |
+| `--target zcode\|workbuddy\|auto` | Shared repository CLI only. Pick the client to beautify (default `zcode`, `auto` detects the installed one); same as the `BEAUTIFY_TARGET` env var |
 | `enable` | Opt in to the experimental CDP injection: records consent, adds the CDP flag to the launch entries, starts the local service |
 | `disable [--keep-launchers]` | Opt out and roll back: clears the injected theme (incl. the renderer's cached copy), stops the service, strips the flag from the launch entries (`--keep-launchers` keeps it) |
 | `launch [--port N]` | Start the client with `--remote-debugging-port` (quit it first); 9222 for ZCode, 9333 for WorkBuddy |
@@ -232,8 +283,7 @@ npm run bundle   # prebuilt single-file bundles (what the repo ships)
 rebuild this beautify capability for **any** Electron app — the CDP plumbing,
 MD3 color extraction, injection templates, live-tuning API, and the pitfall
 list gathered from production. Versioned together with this repo. Grab it from
-the [releases page](https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine/releases) as a
-zip, or read [`skill-pack/SKILL.md`](skill-pack/SKILL.md) directly.
+the source tree under [`skill-pack/`](skill-pack/SKILL.md).
 
 ## Experimental opt-in (CDP injection)
 

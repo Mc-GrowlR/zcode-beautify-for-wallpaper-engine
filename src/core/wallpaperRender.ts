@@ -12,7 +12,7 @@
  */
 
 /** Build stamp of the injected WebGL engine (bump with any engine change). */
-export const WALLPAPER_RENDER_VER = "16";
+export const WALLPAPER_RENDER_VER = "17";
 
 export type WallpaperRenderEngine = "native" | "auto" | "webgl2";
 export type WallpaperRenderPreset = "quality" | "balanced" | "eco" | "custom";
@@ -224,7 +224,7 @@ export function resolveWallpaperEffects(
   ctx: WallpaperEffectsContext,
 ): { allow: boolean; code: string } {
   if (cfg.enabled !== 1) return { allow: false, code: "effects-disabled" };
-  if (ctx.appId !== "zcode") return { allow: false, code: "target-not-zcode" };
+  if (ctx.appId !== "zcode" && ctx.appId !== "codex") return { allow: false, code: "target-not-zcode" };
   if (!ctx.hasVideo) return { allow: false, code: "no-video" };
   if (ctx.fit !== "cover") return { allow: false, code: "fit-not-cover" };
   if (!ctx.renderAttempt) return { allow: false, code: "render-unavailable" };
@@ -274,7 +274,7 @@ export function resolveWallpaperRender(
   ctx: WallpaperRenderContext,
 ): WallpaperRenderDecision {
   if (cfg.engine === "native") return { attempt: false, code: "engine-native" };
-  if (ctx.appId !== "zcode") return { attempt: false, code: "target-not-zcode" };
+  if (ctx.appId !== "zcode" && ctx.appId !== "codex") return { attempt: false, code: "target-not-zcode" };
   if (ctx.isUpdateWindow) return { attempt: false, code: "update-window" };
   if (!ctx.hasVideo) return { attempt: false, code: "no-video" };
   if (ctx.fit !== "cover") return { attempt: false, code: "fit-not-cover" };

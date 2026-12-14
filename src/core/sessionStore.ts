@@ -212,15 +212,17 @@ export async function readGoalSessions(homeDir: string = os.homedir()): Promise<
     const rows = db.prepare(
       "SELECT session_id, status, summary_title FROM session_target"
     ).all() as Array<{ session_id?: unknown; status?: unknown; summary_title?: unknown }>;
-    const sessions: Record<string, GoalSessionEntry> = {};
+    const sessions: Record<string, GoalSessionEntry> = Object.create(null);
+    let distinctSessions = 0;
     for (const row of rows) {
       const id = typeof row.session_id === "string" ? row.session_id : "";
       if (!id || !SESSION_ID_RE.test(id)) continue;
+      if (!Object.hasOwn(sessions, id)) distinctSessions++;
       sessions[id] = {
         status: typeof row.status === "string" ? row.status : "",
         title: typeof row.summary_title === "string" ? row.summary_title.slice(0, 200) : "",
       };
-      if (Object.keys(sessions).length >= MAX_GOAL_SESSIONS) break;
+      if (distinctSessions >= MAX_GOAL_SESSIONS) break;
     }
     return { ok: true, sessions };
   } catch {

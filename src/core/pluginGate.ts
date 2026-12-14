@@ -28,6 +28,7 @@ import { target, type TargetId } from "./target.js";
 const PLUGIN_NAMES = ["zcode-beautify", "zcode-beautify-workbuddy"] as const;
 
 const HOST_CONFIG_ENV: Record<TargetId, string> = {
+  codex: "CODEX_BEAUTIFY_HOST_CONFIG",
   zcode: "ZCODE_BEAUTIFY_HOST_CONFIG",
   workbuddy: "WORKBUDDY_BEAUTIFY_HOST_CONFIG",
 };
@@ -135,6 +136,7 @@ function samePath(a: string, b: string): boolean {
 
 export function hostPluginState(options: HostPluginOptions = {}): HostPluginState {
   const targetId = options.targetId ?? target().id;
+  if (targetId === "codex") return { known: false, enabled: true };
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
   const cwd = options.workingDirectory ?? process.cwd();

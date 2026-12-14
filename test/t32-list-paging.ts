@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeListPaging, buildPayload, DEFAULT_CONFIG, type BeautifyConfig } from "../src/core/inject.js";
+import { normalizeListPaging, normalizeChatLook, normalizeBubbleLook, normalizeTaskSpinnerLook, normalizeChatLoadLook, buildPayload, DEFAULT_CONFIG, type BeautifyConfig } from "../src/core/inject.js";
 import { buildBootstrapScript, buildResetScript, LIST_PAGING_VER } from "../src/core/cdp.js";
 import { buildPanelScript } from "../src/panel/panelScript.js";
 import { baseConfig } from "../src/core/session.js";
@@ -418,6 +418,43 @@ const base: BeautifyConfig = { ...DEFAULT_CONFIG, monet: true, wallpaperVisible:
     check("C5 observer evicted to the new generation", (w as any).__zcodeBeautify.listObs !== obs1 && (w as any).__zcodeBeautify.listObsStamp === LIST_PAGING_VER);
     check("C5 stamp refreshed after the forced apply", (w as any).__zcodeBeautify.listStamp === LIST_PAGING_VER);
   }
+
+  {
+    const live = makeWindow();
+    const fresh = makeWindow();
+    const { list: liveList } = mountSidebar(live);
+    const { list: freshList } = mountSidebar(fresh);
+    const css = ":root{--zb-combined:1}";
+    live.eval(buildBootstrapScript({ css, listPaging: normalizeListPaging({ initial: 2, step: 1, showTotal: 0 }) }));
+    const previousObserver = live.__zcodeBeautify.listObs;
+    const finalConfig = {
+      css,
+      chatLook: normalizeChatLook({ chatDim: 18, titleCites: 0 }),
+      bubbleLook: normalizeBubbleLook({ preset: "glass", radius: 17 }),
+      spinnerLook: normalizeTaskSpinnerLook({ mode: "image", image: "data:image/gif;base64,AAAA", size: 19 }),
+      chatLoadLook: normalizeChatLoadLook({ mode: "image", image: "data:image/gif;base64,BBBB", size: 21 }),
+      listPaging: normalizeListPaging({ initial: 4, step: 2, showTotal: 1, collapse: 1, collapseAll: 0 }),
+    };
+    const combined = buildBootstrapScript(finalConfig);
+    live.eval(combined);
+    fresh.eval(combined);
+    for (const suffix of ["chatlook", "bubble", "spinner", "load", "list"]) {
+      const selector = `#zcode-beautify-${suffix}-style`;
+      const expected = fresh.document.querySelector(selector)?.textContent;
+      check(`combined change: ${suffix} style matches a fresh apply`, !!expected && live.document.querySelector(selector)?.textContent === expected);
+    }
+    const keys = ["chatKey", "bubbleKey", "spinnerKey", "loadKey", "listKey"];
+    check("combined change: all five state keys committed together", keys.every(key => !!fresh.__zcodeBeautify[key] && live.__zcodeBeautify[key] === fresh.__zcodeBeautify[key]));
+    check("combined change: pagination rebased once without another observer", !!previousObserver && live.__zcodeBeautify.listObs === previousObserver &&
+      visibleRows(liveList) === 4 && hiddenRows(liveList) === 8 && liveList.querySelectorAll("[data-zb-list-bar]").length === 1);
+    for (const list of [liveList, freshList]) list.querySelector("[data-zb-list-more]").click();
+    check("combined change: live toolbar uses the new step and count", visibleRows(liveList) === 6 && visibleRows(freshList) === 6 &&
+      liveList.querySelector("[data-zb-list-total]").textContent === "还有 6 条");
+    live.eval(combined);
+    check("combined change: replay preserves expansion", visibleRows(liveList) === 6);
+    live.close();
+    fresh.close();
+  }
 }
 
 // --- part D: reset -------------------------------------------------------------
@@ -445,13 +482,24 @@ const base: BeautifyConfig = { ...DEFAULT_CONFIG, monet: true, wallpaperVisible:
   const serveSrc = read(path.join(root, "src/core/server.ts"));
   check("sanitize accepts listPaging", serveSrc.includes("out.listPaging = normalizeListPaging(body.listPaging)"));
   check("publicConfig exposes listPaging", serveSrc.includes("listPaging: normalizeListPaging(config.listPaging)"));
-  check("BOTH bootstrap assembly points carry listPaging", (serveSrc.match(/listPaging: payload.listPaging/g) ?? []).length === 2);
+  check("initial and live list paging use shared snapshots", serveSrc.split("themeSnapshot(payload)").length === 3);
   const sessionSrc = read(path.join(root, "src/core/session.ts"));
   check("baseConfig merges listPaging partials", sessionSrc.includes("opts.listPaging ? { ...stored.listPaging, ...opts.listPaging } : stored.listPaging"));
   const mcpSrc = read(path.join(root, "src/mcp/server.ts"));
   check("apply_options exposes the list knobs incl. the total toggle", mcpSrc.includes("list_initial") && mcpSrc.includes("list_step") && mcpSrc.includes("list_collapse") && mcpSrc.includes("list_show_total") && mcpSrc.includes("list_collapse_all") && mcpSrc.includes("showTotal: list_show_total ? 1 : 0") && mcpSrc.includes("collapseAll: list_collapse_all ? 1 : 0"));
-  const injectSrc = read(path.join(root, "src/core/inject.ts"));
-  check("payload normalizes per-target like the other chat extras", injectSrc.includes("chatUi ? normalizeListPaging(config.listPaging) : normalizeListPaging(undefined)"));
+  const hostProfile = await import("../src/core/target.js");
+  const previousHost = hostProfile.target().id;
+  try {
+    const requestedPaging = { initial: 12, step: 7, collapse: 1 as const, showTotal: 1 as const, collapseAll: 1 as const };
+    for (const host of ["zcode", "codex", "workbuddy"] as const) {
+      hostProfile.setTarget(host);
+      const actualPaging = buildPayload({ ...DEFAULT_CONFIG, listPaging: requestedPaging }).listPaging;
+      const expectedPaging = normalizeListPaging(host === "zcode" ? requestedPaging : undefined);
+      check(host + " payload normalizes list paging", JSON.stringify(actualPaging) === JSON.stringify(expectedPaging));
+    }
+  } finally {
+    hostProfile.setTarget(previousHost);
+  }
 }
 
 // --- G: merge semantics via baseConfig -------------------------------------------

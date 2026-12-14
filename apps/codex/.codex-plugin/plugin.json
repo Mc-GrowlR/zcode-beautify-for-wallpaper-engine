@@ -1,0 +1,7 @@
+{
+  "name": "codex-beautify",
+  "version": "6.5.3",
+  "description": "Codex Desktop 壁纸、Monet 配色与聊天样式",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

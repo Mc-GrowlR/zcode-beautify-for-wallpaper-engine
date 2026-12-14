@@ -1,3 +1,5 @@
+import { codexPanelTransport } from "../core/codexBridge.js";
+import { dataDir } from "../core/launch.js";
 /**
  * The injected settings panel: a floating, draggable panel in the ZCode
  * renderer for live-tuning blur/dim, toggling Monet colors and wallpaper
@@ -47,7 +49,8 @@ export function buildPanelScript(
   // serve-side normalizer share one table.
   var PRISM_PRESETS = ${JSON.stringify(PRISM_PRESETS)};
   var PRISM_DEFAULTS = ${JSON.stringify(DEFAULT_PRISM)};
-  var PROBE = ${JSON.stringify(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
+  var PROBE = ${JSON.stringify(appName === "Codex" ? "codex-skeleton" : appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
+  ${appName === "Codex" ? codexPanelTransport(dataDir()) : ""}
   var IS_WB = PROBE === 'workbuddy-skeleton';
   // Experimental opt-out marker: stale panel registrations must not resurrect
   // an offline panel after a reload while the plugin's injection is stopped.
@@ -77,13 +80,13 @@ export function buildPanelScript(
   function apiFetch(path, opts) {
     opts = opts || {};
     opts.headers = Object.assign({ 'X-Beautify-Token': TOKEN }, opts.headers || {});
-    return fetch(API + path, opts).then(function (r) {
+    return (APP_NAME === "Codex" ? codexRequest(path, opts) : fetch(API + path, opts)).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + path);
       return r;
     });
   }
   /** Media URLs (<img>/<video> cannot send headers) authenticate via ?t=. */
-  function mt(url) { return TOKEN ? url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + TOKEN : url; }
+  function mt(url) { if (APP_NAME === "Codex") return codexMedia(url); return TOKEN ? url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + TOKEN : url; }
   var ROOT_ID = ${JSON.stringify(PANEL_ROOT_ID)};
   var runPanel = function() {
   // Disable may land while the panel is parked behind the startup screen; the
@@ -434,6 +437,14 @@ export function buildPanelScript(
     '.zb-sw input[type=checkbox]:checked::after { transform: translateX(16px); background: #163c37; }',
     // Slider row: label left, track fills the middle, value pinned right.
     '#zb-panel input[type=range] { width: 100%; accent-color: var(--zb-accent); height: 20px; margin: 0; cursor: pointer; }',
+    '@media (forced-colors: none) {',
+      ' #zcode-beautify-panel-root input[type=range] { appearance: none; background: transparent; padding: 0; border: 0; overflow: hidden; }',
+      ' #zcode-beautify-panel-root input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #65798c !important; }',
+      ' #zcode-beautify-panel-root input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px;',
+        ' border: 0; border-radius: 50%; background: var(--zb-accent);',
+        ' border-image: linear-gradient(var(--zb-accent) 0 0) 0 0 0 1 / 5px 0 5px 100vw / 0 0 0 100vw; }',
+      ' #zcode-beautify-panel-root input[type=range]:focus-visible { outline: 2px solid var(--zb-accent); outline-offset: 2px; }',
+    ' }',
     '.zb-slide > .zb-set-main { flex: 0 0 43%; }',
     '.zb-slide input[type=range] { flex: 1 1 0; min-width: 50px; }',
     '.zb-set .zb-val { flex: none; min-width: 44px; padding: 3px 4px; border-radius: 5px; text-align: center;',
@@ -1395,6 +1406,18 @@ export function buildPanelScript(
   // The chat tab drives ZCode's DOM (bubbles, column width, spinner icons).
   // Other clients keep the pane hidden and lose the tab, so no control can
   // promise a feature the injected CSS cannot deliver.
+  if (APP_NAME === 'Codex') {
+    ['zb-chat-elapsed','zb-chat-title-cites','zb-ab-check'].forEach(function(id) {
+      var row = root.querySelector('#' + id)?.closest('.zb-set');
+      if (row) row.style.setProperty('display','none','important');
+    });
+    ['zb-chat-hover','zb-list-on','zb-spinner-mode'].forEach(function(id) {
+      var block = root.querySelector('#' + id)?.closest('.zb-block');
+      if (block) block.style.setProperty('display','none','important');
+    });
+    root.querySelector('#zb-exp-disable').textContent = '停用并还原外观';
+    root.querySelector('#zb-exp-disable').title = '清除主题并停止服务，完全重启客户端后关闭调试端口';
+  }
   if (!CHAT_UI) {
     var zbChatTab = root.querySelector('.zb-tab[data-tab="chat"]');
     if (zbChatTab) zbChatTab.remove();
@@ -1630,6 +1653,7 @@ export function buildPanelScript(
   function pushConfig() {
     clearTimeout(pushTimer);
     pushTimer = setTimeout(function () {
+      pushTimer = null;
       post('/api/config', {
         blur: Number($('zb-blur').value),
         dim: Number($('zb-dim').value),
@@ -1958,6 +1982,7 @@ export function buildPanelScript(
       .then(function (c) {
         setOffline(false);
         lastConfig = c;
+        if (!pushTimer) {
         $('zb-blur').value = c.blur; $('zb-blur-val').textContent = c.blur;
         $('zb-dim').value = c.dim; $('zb-dim-val').textContent = c.dim;
         $('zb-sidebar-dim').value = c.sidebarDim ?? 0; $('zb-sidebar-dim-val').textContent = String(c.sidebarDim ?? 0);
@@ -1966,6 +1991,7 @@ export function buildPanelScript(
         $('zb-kb').checked = !!c.kenBurns;
         $('zb-vol').value = c.videoVolume ?? 0;
         $('zb-vol-val').textContent = String(c.videoVolume ?? 0);
+        }
         $('zb-pin').textContent = c.themeColor ? '🎨 已锁' : '🎨 锁色';
         $('zb-pin').style.color = c.themeColor ? (c.themeColor) : '';
         var dn = c.dayNight;
@@ -3387,7 +3413,7 @@ export function buildPanelScript(
         img.loading = 'lazy';
         // previewUrl is serve-relative (/media/...) — resolve against API or
         // the img loads against the ZCode app origin and 404s.
-        img.src = mt(API + it.previewUrl);
+        img.src = mt(it.previewUrl.startsWith("app:") ? it.previewUrl : API + it.previewUrl);
         img.alt = '';
         card.appendChild(img);
       } else {
@@ -3607,7 +3633,7 @@ export function buildPanelScript(
           media.loop = true;
           media.playsInline = true;
           media.autoplay = true;
-          media.src = mt(API + vUrl);
+          media.src = mt(vUrl.startsWith("app:") ? vUrl : API + vUrl);
         } else {
           media = document.createElement('img');
           media.src = img.src;
@@ -4611,7 +4637,7 @@ export function buildPanelScript(
     var activeId = null;
     for (var i = 0; i < schedPlans.length; i++) if (schedPlans[i].id === schedActiveId) activeId = schedActiveId;
     if (!activeId && schedPlans[schedIdx]) activeId = schedPlans[schedIdx].id;
-    fetch(API + '/api/rotation', {
+    apiFetch('/api/rotation', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Beautify-Token': TOKEN },
       body: JSON.stringify({ rotation: { enabled: want, activePlanId: activeId, plans: plansPayload() }, resume: true })
@@ -5639,7 +5665,7 @@ export function buildPanelScript(
   // yet — document.body.appendChild would throw and the panel would never
   // come back after a reload. Wait for the parser (a few ms at most).
   // Same 3.18 / 4.0 startup probe as the theme bootstrap (startupProbe.ts).
-${startupProbeJs(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")}
+${startupProbeJs(appName === "Codex" ? "codex-skeleton" : appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")}
   var zbStartupOn = inStartupScreen;
   var MAX_STARTUP_WAIT_MS = 15000;
   var zbMount = function() {
@@ -5717,5 +5743,6 @@ ${startupProbeJs(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-bo
   // Copy is written once, against the primary client; rename it for the
   // active target. Only capitalized "ZCode" appears in prose/titles — all
   // identifiers are lowercase (zcode-beautify-*), so this cannot corrupt them.
-  return appName === "ZCode" ? script : script.replace(/ZCode/g, appName);
+  const branded = appName === "ZCode" ? script : script.replace(/ZCode/g, appName);
+  return appName === "Codex" ? branded.replace(/zcode-beautify /g, "codex-beautify ") : branded;
 }

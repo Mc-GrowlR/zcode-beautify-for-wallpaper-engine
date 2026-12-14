@@ -40,6 +40,7 @@ const PENDING_MAX_AGE_MS = 24 * 60 * 60_000;
 /* ------------------------------------------------------------------ paths */
 
 export function overlayDir(): string {
+  if (target().id !== "zcode") throw new Error("The startup overlay requires ZCode.");
   const override = process.env.ZCODE_BEAUTIFY_OVERLAY_DIR?.trim();
   return override ? path.resolve(override) : path.join(dataDir(), "overlay");
 }
@@ -178,14 +179,14 @@ function flatten(node: AsarNode, prefix = ""): Array<{ path: string; node: AsarN
   return out;
 }
 
-function readInlineFile(fd: number, layout: AsarLayout, node: AsarNode): Buffer {
+function readInlineFile(fd: number, layout: AsarLayout, node: AsarNode, read = readExact): Buffer {
   if (node.unpacked) throw new Error("file is unpacked; not inside app.asar");
   const size = Number(node.size);
   const offset = Number(node.offset);
   if (!Number.isFinite(size) || !Number.isFinite(offset) || size < 0 || offset < 0) {
     throw new Error(`invalid asar file entry (size=${String(node.size)}, offset=${String(node.offset)})`);
   }
-  return readExact(fd, size, layout.dataStart + offset);
+  return read(fd, size, layout.dataStart + offset);
 }
 
 /**
@@ -194,7 +195,11 @@ function readInlineFile(fd: number, layout: AsarLayout, node: AsarNode): Buffer 
  * data starts at 8 + headerSize; JSON at 16.
  */
 export function readAsarLayout(fd: number): AsarLayout {
-  const head = readExact(fd, 16, 0);
+  return parseAsarLayout(fd, readExact);
+}
+
+function parseAsarLayout(fd: number, read: typeof readExact): AsarLayout {
+  const head = read(fd, 16, 0);
   const prefix = head.readUInt32LE(0);
   const headerSize = head.readUInt32LE(4);
   const stringSize = head.readUInt32LE(8);
@@ -208,7 +213,7 @@ export function readAsarLayout(fd: number): AsarLayout {
   }
   let header: AsarHeader;
   try {
-    header = JSON.parse(readExact(fd, jsonSize, 16).toString("utf8")) as AsarHeader;
+    header = JSON.parse(read(fd, jsonSize, 16).toString("utf8")) as AsarHeader;
   } catch (err) {
     throw new Error(`cannot parse app.asar header: ${(err as Error).message}`);
   }
@@ -220,7 +225,8 @@ export function readAsarLayout(fd: number): AsarLayout {
   }
   let pkg: Record<string, unknown>;
   try {
-    pkg = JSON.parse(readInlineFile(fd, { header, dataStart: 8 + headerSize, entryPath: "", entryNode: {} }, packageNode).toString("utf8"));
+    const layout = { header, dataStart: 8 + headerSize, entryPath: "", entryNode: {} };
+    pkg = JSON.parse(readInlineFile(fd, layout, packageNode, read).toString("utf8"));
   } catch (err) {
     throw new Error(`cannot read app.asar package.json: ${(err as Error).message}`);
   }
@@ -283,6 +289,14 @@ export interface AsarInspection {
   error?: string;
 }
 
+function inspectLoader(entry: string, loaderPath: string) {
+  const injected = hasOverlayLine(entry);
+  const loaderUrls = [...entry.matchAll(/import\("([^"]*overlay-loader\.cjs)"\)/g)].map((match) => match[1]);
+  const wanted = pathToFileURL(path.resolve(loaderPath)).href;
+  const current = injected && loaderUrls.length > 0 && loaderUrls.every((url) => url === wanted);
+  return { injected, loaderUrls, current };
+}
+
 export function inspectAsar(asarPath: string, loaderPath = overlayPaths().loader): AsarInspection {
   const result: AsarInspection = { asar: asarPath, exists: false, injected: false, current: false, loaderUrls: [] };
   let fd: number | undefined;
@@ -293,10 +307,7 @@ export function inspectAsar(asarPath: string, loaderPath = overlayPaths().loader
     result.entryPath = layout.entryPath;
     result.fileCount = flatten(layout.header).length;
     const entry = readInlineFile(fd, layout, layout.entryNode).toString("utf8");
-    result.injected = hasOverlayLine(entry);
-    result.loaderUrls = [...entry.matchAll(/import\("([^"]*overlay-loader\.cjs)"\)/g)].map((m) => m[1]);
-    const wanted = pathToFileURL(path.resolve(loaderPath)).href;
-    result.current = result.injected && result.loaderUrls.length > 0 && result.loaderUrls.every((u) => u === wanted);
+    Object.assign(result, inspectLoader(entry, loaderPath));
   } catch (err) {
     result.error = (err as Error).message;
   } finally {
@@ -305,6 +316,54 @@ export function inspectAsar(asarPath: string, loaderPath = overlayPaths().loader
     }
   }
   return result;
+}
+
+interface OverlayRange {
+  position: number;
+  length: number;
+  digest: Buffer;
+}
+
+let verifiedOverlay: { asar: string; loader: string; ranges: OverlayRange[] } | undefined;
+
+function matchesOverlayRanges(fd: number, ranges: OverlayRange[]): boolean {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  for (const { position, length, digest } of ranges) {
+    const hash = createHash("sha256");
+    let done = 0;
+    while (done < length) {
+      const count = fs.readSync(fd, buffer, 0, Math.min(length - done, buffer.length), position + done);
+      if (count === 0) return false;
+      hash.update(buffer.subarray(0, count));
+      done += count;
+    }
+    if (!hash.digest().equals(digest)) return false;
+  }
+  return true;
+}
+
+function overlayIsCurrent(asar: string, loader: string): boolean {
+  const fd = fs.openSync(asar, "r");
+  try {
+    const previous = verifiedOverlay;
+    if (previous?.asar === asar && previous.loader === loader && matchesOverlayRanges(fd, previous.ranges)) {
+      return true;
+    }
+    verifiedOverlay = undefined;
+    const ranges: OverlayRange[] = [];
+    const read: typeof readExact = (descriptor, length, position) => {
+      const bytes = readExact(descriptor, length, position);
+      ranges.push({ position, length, digest: createHash("sha256").update(bytes).digest() });
+      return bytes;
+    };
+    const layout = parseAsarLayout(fd, read);
+    const entry = readInlineFile(fd, layout, layout.entryNode, read).toString("utf8");
+    if (!inspectLoader(entry, loader).current) return false;
+    verifiedOverlay = { asar, loader, ranges };
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /* --------------------------------------------------------------- patching */
@@ -747,13 +806,13 @@ export interface InstallResult {
 }
 
 export function installOverlay(options: InstallOptions = {}): InstallResult {
-  const paths = overlayPaths();
   if (target().id !== "zcode") {
     return {
       ok: false, asar: options.asarPath ?? "", alreadyInjected: false, applied: false, pending: false, injected: false,
-      error: "the startup overlay is currently implemented for ZCode only (WorkBuddy uses the CDP launch path)",
+      error: "the startup overlay is currently implemented for ZCode only",
     };
   }
+  const paths = overlayPaths();
   if (options.dryRun) {
     let asar: string;
     try {
@@ -1049,6 +1108,7 @@ export function overlayStatus(options: { asarPath?: string } = {}): OverlayStatu
  * several sessions starting together do not race.
  */
 export function autoHealOverlay(): void {
+  if (target().id !== "zcode") return;
   try {
     const state = readOverlayState();
     if (!state?.installed) return;
@@ -1058,8 +1118,7 @@ export function autoHealOverlay(): void {
     const pending = readPending();
     if (pending) return;
     const asar = state.asarPath && fs.existsSync(state.asarPath) ? state.asarPath : findAppAsar();
-    const inspection = inspectAsar(asar, paths.loader);
-    if (!inspection.exists || inspection.error || inspection.current) return;
+    if (overlayIsCurrent(asar, paths.loader)) return;
     const st = fs.statSync(asar);
     const key = `${VERSION} ${st.size} ${Math.round(st.mtimeMs)}`;
     try {

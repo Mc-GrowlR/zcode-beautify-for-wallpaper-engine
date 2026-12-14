@@ -19,6 +19,9 @@ import {
   type WallpaperEffectsConfig,
   type WallpaperEffectsPayload,
 } from "./wallpaperRender.js";
+import { codexFileUrl } from "./codexBridge.js";
+import { codexPrismBridge } from "./codexTheme.js";
+import { fileURLToPath } from "node:url";
 import { target } from "./target.js";
 import { dataDir } from "./launch.js";
 import fs from "node:fs";
@@ -485,6 +488,7 @@ export function resolveSpinnerImageRef(ref: string, apiPort: number, mediaToken:
   // /media/spinner/). The root-level /media/lib/ branch stays for a user
   // hand-placed reference inside the data dir.
   const spinnerDir = path.join(dir, "spinner").toLowerCase();
+  if (target().id === "codex" && abs.toLowerCase().startsWith(dir + path.sep)) return codexFileUrl(abs);
   if (abs.toLowerCase().startsWith(spinnerDir + path.sep)) {
     const url = `http://127.0.0.1:${apiPort}/media/spinner/${encodeURIComponent(path.basename(abs))}`;
     return mediaToken ? `${url}?t=${mediaToken}` : url;
@@ -605,7 +609,7 @@ export interface BeautifyConfig {
 }
 
 export const DEFAULT_CONFIG: BeautifyConfig = {
-  port: 9222,
+  get port() { return target().cdpPort; },
   experimental: { enabled: false },
   blur: 0,
   dim: 25,
@@ -665,7 +669,7 @@ export interface BuiltPayload {
   /** False when the target client has no chat-area extras wired yet. */
   chatUi?: boolean;
   /** How the bootstrap recognises the client's startup screen. */
-  startupProbe?: "zcode-body-class" | "workbuddy-skeleton";
+  startupProbe?: "zcode-body-class" | "workbuddy-skeleton" | "codex-skeleton";
   /**
    * 会话概览悬停卡 data source: full URL of the serve endpoint INCLUDING the
    * per-start token (`http://127.0.0.1:<port>/api/session-preview?t=…`).
@@ -698,6 +702,12 @@ function activePlanTransition(rotation: RotationConfig | undefined): WallpaperTr
   return plan?.transition ?? "fade";
 }
 
+export function isLibraryWallpaperPath(file: string): boolean {
+  const name = path.basename(file);
+  return !name.includes("..") && /^[^\\/:"<>|*?]+\.(jpe?g|png|webp|bmp)$/i.test(name)
+    && path.relative(dataDir(), path.dirname(path.resolve(file))) === "";
+}
+
 export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, mediaToken = ""): BuiltPayload {
   const parts: string[] = [];
   const tok = mediaToken ? (u: string) => `${u}?t=${mediaToken}` : (u: string) => u;
@@ -705,6 +715,9 @@ export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, m
   // ZCode-only prompt-queue mask applies, and which chat extras exist at all.
   const app = target();
   const chatUi = app.supportsChatUi;
+  if (app.id === "codex" && !config.prism?.enabled && (!assets || !config.monet)) {
+    parts.push(":root{--color-primary:var(--color-token-text-link,Highlight);--color-surface:var(--color-token-bg-primary,Canvas);--color-foreground:var(--color-token-text-primary,CanvasText)}");
+  }
   // Prism is ZCode-only (its tokens/selectors are ZCode's). WorkBuddy always
   // gets the disabled default, so a config copied between targets cannot
   // inject Prism rules into a DOM that does not have those components.
@@ -726,9 +739,17 @@ export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, m
 
   // WorkBuddy paints its window on #root; clearing html/body alone leaves an
   // opaque sheet in front of the wallpaper layer.
+  if (app.id === "codex" && hasWallpaperLayer) {
+    parts.push(`html[data-codex-window-type], #root, [data-app-shell-frame],
+      [data-app-shell-page-surface="true"], [data-app-shell-surface-backing] {
+      --app-shell-page-window-fill: transparent !important;
+      background: transparent !important;
+    }`);
+    if (!assets && !prismOn) parts.push(buildTransparencyOverrides({ dim: config.dim }));
+  }
   const rootSelector = app.tokens === "wb" ? "html, body, #root" : "html, body";
   parts.push(`
-${rootSelector} { background: transparent !important; }
+${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background: transparent !important; }"}
 #zcode-beautify-wallpaper {
   position: fixed;
   inset: 0;
@@ -871,7 +892,11 @@ ${rootSelector} { background: transparent !important; }
   // stays untouched; only the alpha of the Prism surfaces depends on whether a
   // wallpaper actually paints (no wallpaper => opaque palette).
   if (prismOn) {
-    parts.push(buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim }));
+    const palette = buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim });
+    parts.push(app.id === "codex"
+      ? palette.replaceAll("html:not(.dark):not(.theme-zai-dark)", "html:not(.dark):not([data-theme=dark])")
+          .replaceAll("html.dark,html.theme-zai-dark", "html.dark,html[data-theme=dark]") + codexPrismBridge(hasWallpaperLayer)
+      : palette);
   }
   // Library images stream over the serve media endpoint instead of a base64
   // data URI: a multi-MB payload means a huge CDP evaluate + a second decode
@@ -879,20 +904,23 @@ ${rootSelector} { background: transparent !important; }
   // faster. Wallpapers outside the data dir keep the inline fallback.
   let wallpaperDataUri: string | undefined;
   if (!config.sceneVideoUrl && config.wallpaperVisible) {
-    // Normalize separators/case so forward-slash paths match too.
-    const p = path.resolve(config.wallpaperPath ?? "").toLowerCase();
-    const dir = path.resolve(dataDir()).toLowerCase();
-    if (p.startsWith(dir + path.sep) && /\.(jpe?g|png|webp|bmp)$/i.test(p)) {
-      wallpaperDataUri = tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/lib/${encodeURIComponent(path.basename(config.wallpaperPath!))}`);
+    if (app.id === "codex" && assets?.dataUri && config.mediaType !== "video") {
+      wallpaperDataUri = assets.dataUri;
+    } else if (config.wallpaperPath && isLibraryWallpaperPath(config.wallpaperPath)) {
+      wallpaperDataUri = app.id === "codex" ? codexFileUrl(config.wallpaperPath) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/lib/${encodeURIComponent(path.basename(config.wallpaperPath))}`);
     } else {
       wallpaperDataUri = assets?.dataUri;
     }
   }
-  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? tok(config.sceneVideoUrl) : undefined;
+  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "")
+    ? path.join(dataDir(), "scenes", config.sceneHash!) : undefined;
+  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl
+    ? sceneDir ? codexFileUrl(path.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl)
+    : undefined;
   // Cached poster next to the loop (serve /media/poster/<hash>.jpg): the
   // bootstrap uses it as the source-failure fallback picture.
   const posterSrc = videoSrc && config.sceneHash
-    ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`)
+    ? sceneDir ? codexFileUrl(path.join(sceneDir, "poster.jpg")) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`)
     : undefined;
   // 动态壁纸渲染器: resolve the eligibility HERE (single source of truth with
   // the panel/tests). The injected engine re-checks platform gates and always
@@ -932,12 +960,23 @@ ${rootSelector} { background: transparent !important; }
   const seedSrc = `${config.sceneHash || config.wallpaperPath || ""}`;
   for (let i = 0; i < seedSrc.length; i++) seed = ((seed ^ seedSrc.charCodeAt(i)) * 16777619) >>> 0;
   const apiPortNow = config.apiPort ?? target().apiPort;
+  const kernel = (kind: "simd" | "scalar") => {
+    if (!effectsDecision.allow || !hybridOn) return "";
+    const name = "particles-" + kind + ".wasm";
+    if (app.id !== "codex") return tok(`http://127.0.0.1:${apiPortNow}/media/wasm/${name}`);
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    for (const dir of ["wasm", "../wasm", "../../dist/wasm"]) {
+      try { return "data:application/wasm;base64," + fs.readFileSync(path.resolve(here, dir, name), "base64"); }
+      catch { }
+    }
+    return "";
+  };
   const wallpaperEffects: WallpaperEffectsPayload = {
     ...effectsCfg,
     allow: effectsDecision.allow,
     code: effectsDecision.code || renderDecision.code,
-    simdUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-simd.wasm`) : "",
-    scalarUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-scalar.wasm`) : "",
+    simdUrl: kernel("simd"),
+    scalarUrl: kernel("scalar"),
     seed,
   };
   // Ken Burns animates the wallpaper layer's transform — only meaningful for
@@ -968,6 +1007,11 @@ ${rootSelector} { background: transparent !important; }
   // Normalized once: the chat payload plus the two token-bearing endpoints
   // below all derive from the same look.
   const chatLook = chatUi ? normalizeChatLook(config.chatLook) : normalizeChatLook(undefined);
+  if (app.id === "codex") {
+    chatLook.sessionHover = 0;
+    chatLook.titleCites = 0;
+    chatLook.hideElapsedDecimal = 0;
+  }
 
   return {
     css: parts.join("\n"),
@@ -987,11 +1031,11 @@ ${rootSelector} { background: transparent !important; }
     bubbleLook: chatUi ? normalizeBubbleLook(config.bubbleLook) : normalizeBubbleLook(undefined),
     componentLook,
     prism,
-    taskSpinnerLook: chatUi ? spinnerLook : normalizeTaskSpinnerLook(undefined),
+    taskSpinnerLook: app.id === "zcode" ? spinnerLook : normalizeTaskSpinnerLook(undefined),
     chatLoadLook: chatUi ? chatLoadLook : normalizeChatLoadLook(undefined),
     // 会话列表分页: ZCode-only (the virtual-project-tasks list does not exist
     // elsewhere); the disabled default keeps WorkBuddy untouched.
-    listPaging: chatUi ? normalizeListPaging(config.listPaging) : normalizeListPaging(undefined),
+    listPaging: app.id === "zcode" ? normalizeListPaging(config.listPaging) : normalizeListPaging(undefined),
     startupClean: config.startupClean !== false,
     chatUi,
     startupProbe: app.startupProbe,

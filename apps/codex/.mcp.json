@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "codex-beautify": {
+      "command": "node",
+      "args": [
+        "${CODEX_PLUGIN_ROOT}/dist/mcp/server.js"
+      ],
+      "env": {
+        "BEAUTIFY_TARGET": "codex"
+      }
+    }
+  }
+}

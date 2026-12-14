@@ -16,21 +16,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { applyToZCode, type BeautifyConfig } from "./core/inject.js";
 import type { ApplyOptions } from "./core/session.js";
-import { ensureExperimentalGate, experimentalEnabled, launchApp, loadConfig, dataDir } from "./core/launch.js";
+import { configFile, readStoredConfig, ensureExperimentalGate, experimentalEnabled, launchApp, loadConfig, dataDir, spawnDetached } from "./core/launch.js";
 import { applyWallpaper, resetAppearance } from "./core/session.js";
 import { PRISM_PRESETS, type PrismConfig } from "./core/prism.js";
 import type { WallpaperRenderConfig, WallpaperEffectsConfig } from "./core/wallpaperRender.js";
-import { setTarget, target } from "./core/target.js";
+import { builtHost, isTargetId, serviceName, setTarget, target } from "./core/target.js";
 
-const USAGE = `zcode-beautify <command> [options]
+function usage(): string {
+  const app = target();
+  return `${serviceName()} <command> [options]
 
 Global:
-  --target <id>                  zcode (default) | workbuddy | auto
-                                 Which desktop client to beautify. Falls back to
-                                 the BEAUTIFY_TARGET env var, then auto-detect.
+  --target <id>                  ${builtHost ?? "zcode | workbuddy | codex | auto"}
 
 Commands:
-  enable                         Opt in to the experimental CDP injection
+${app.id === "codex" ? `  doctor [--port N] [--api-port M] Check the installed service, desktop connection and panel (read-only)
+  enable                         Opt in and start the service with unauthenticated loopback CDP.
+  disable                        Clear the theme and stop the service.` : `  enable                         Opt in to the experimental CDP injection
                                  (off by default): records consent, adds
                                  --remote-debugging-port to the app's launch
                                  entries and starts the local service. The CDP
@@ -39,7 +41,8 @@ Commands:
                                  theme (incl. the renderer's cached copy),
                                  stops the service, and strips the flag from
                                  the launch entries again (--keep-launchers
-                                 leaves the flag in place).
+                                 leaves the flag in place).`}
+  start                          Launch or attach and start the settings panel
   launch [--port N]              Start the client with --remote-debugging-port=N
   apply <image> [options]        Set wallpaper and adapt colors
     --blur <px>                  Blur the wallpaper (default 0)
@@ -55,7 +58,7 @@ Commands:
     --prism-motion <name>        off | subtle | standard | ultra
     --prism-preset <name>        ultra | focus | eco (scene preset; only its
                                  own fields change, explicit flags win)
-    --port <N>                   CDP port (default 9222)
+    --port <N>                   CDP port (default ${app.cdpPort})
     --render-engine <mode>       native | auto | webgl2 (default native)
     --render-preset <name>       quality | balanced | eco | custom
     --render-scale <n>           1 | 0.75 | 0.5 (WebGL2 work precision)
@@ -76,13 +79,13 @@ Commands:
   status [--port N]              Show CDP reachability and renderer targets
   watch [--port N]               Watch mode: re-inject whenever the app (re)starts
   serve [--port N] [--api-port M] [--detach]
-                                 Watch mode + settings panel + local API (default API port 9223)
+                                 Watch mode + settings panel + local API (default API port ${app.apiPort})
                                  --detach runs it in the background, outliving this shell
-  repair-launchers [--port N] [--dry-run] [--remove]
+${app.id === "codex" ? "  Codex leaves client files and shortcuts unchanged." : `  repair-launchers [--port N] [--dry-run] [--remove]
                                  Add --remote-debugging-port to the app's launch
                                  entries (shortcuts, deep-link handler) missing it;
                                  --remove strips the flag from every entry instead
-  overlay install|remove|status|finalize
+${app.id === "zcode" ? `  overlay install|remove|status|finalize
                                  Startup overlay: patch app.asar so the loader
                                  opens the CDP port and starts serve at every app
                                  start, independent of plugin-manager settings
@@ -95,11 +98,29 @@ Commands:
     --no-enable                  Do not touch the experimental gate (auto-heal)
     --keep-experimental          remove only strips the overlay, leaves the gate
     --dry-run                    Report what would change; write nothing
-    --json                       Machine-readable status/result
+    --json                       Machine-readable status/result` : ""}`}
 `;
+}
 
 async function main(): Promise<void> {
-  const [cmd, ...rest] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  let requested: string | undefined;
+  for (let index = 0; index < args.length;) {
+    const arg = args[index];
+    if (arg !== "--target" && !arg.startsWith("--target=")) {
+      index++;
+      continue;
+    }
+    const value = arg === "--target" ? args[index + 1] : arg.slice("--target=".length);
+    if (requested !== undefined || (!isTargetId(value) && value !== "auto") || (builtHost && value !== builtHost && value !== "auto")) {
+      console.error(`Invalid --target "${value}" (expected ${builtHost ?? "zcode | workbuddy | codex | auto"})`);
+      process.exitCode = 1;
+      return;
+    }
+    requested = value;
+    args.splice(index, arg === "--target" ? 2 : 1);
+  }
+  const [cmd, ...rest] = args;
   const flag = (name: string): string | undefined => {
     const i = rest.indexOf(name);
     return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
@@ -160,13 +181,25 @@ async function main(): Promise<void> {
   };
 
   // Resolve the target before anything touches dataDir() / tokens / ports.
-  const requested = flag("--target");
-  if (requested && !["zcode", "workbuddy", "auto"].includes(requested)) {
-    console.error(`unknown --target "${requested}" (expected zcode | workbuddy | auto)`);
+  const app = setTarget(requested);
+  if (cmd === "doctor") {
+    try {
+      if (app.id !== "codex") throw new Error("doctor is only available for Codex Desktop.");
+      const config = readStoredConfig(configFile());
+      const { diagnoseCodex } = await import("./core/codexInstallation.js");
+      process.exitCode = await diagnoseCodex(Number(flag("--port") ?? config.port ?? app.cdpPort),
+        Number(flag("--api-port") ?? config.apiPort ?? app.apiPort));
+    } catch (error) {
+      console.error(error instanceof SyntaxError ? "配置文件格式错误，未修改原文件。" : (error as Error).message);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if ((cmd === "overlay" && app.id !== "zcode") || (cmd === "repair-launchers" && app.id === "codex")) {
+    console.error(`${cmd} is unavailable for ${app.appName}. Use ${serviceName()} launch.`);
     process.exitCode = 1;
     return;
   }
-  const app = setTarget(requested);
   // --port wins; otherwise the stored setting, then the target default. The
   // MCP bootstrap spawns `serve` with only --api-port, so ignoring the saved
   // port here silently redirected every custom-port install to 9222.
@@ -183,7 +216,7 @@ async function main(): Promise<void> {
       console.log(
         "note: experimental CDP injection is disabled — this works right now, but the " +
           "service will not auto-start and launch entries are not kept repaired. " +
-          "`zcode-beautify enable` opts in; see the README security notes."
+          "`" + serviceName() + " enable` opts in; see the README security notes."
       );
     }
   };
@@ -206,6 +239,10 @@ async function main(): Promise<void> {
         }
         spawnServeDetached(r.apiPort, process.argv[1]);
         console.log(`Experimental CDP injection enabled (consent recorded). CDP port ${r.port} (127.0.0.1, unauthenticated).`);
+        if (app.id === "codex") {
+          console.log("请保存工作并完全退出 Codex，再从「Codex 美化版」或 node dist/cli.js start 启动。");
+          break;
+        }
         console.log(
           `If ${app.appName} is running without the debug port, fully quit it (including any tray icon) and start it again from a shortcut.`
         );
@@ -229,7 +266,11 @@ async function main(): Promise<void> {
         console.log("Experimental mode disabled. Fully quit and restart the client to finish on the stock look.");
         break;
       }
+      case "start":
       case "launch": {
+        const codex = cmd === "start" && app.id === "codex" ? await import("./core/codexInstallation.js") : undefined;
+        const apiPort = Number(flag("--api-port") ?? loadConfig().apiPort ?? app.apiPort);
+        if (codex) await codex.codexService(port, apiPort);
         const r = await launchApp(port, app);
         // Keep every launch path (start menu, taskbar, deep links…) able to
         // reach CDP: repair any entry of this app that lacks the flag.
@@ -249,13 +290,29 @@ async function main(): Promise<void> {
           console.log(`${app.appName} started with CDP on port ${port}.`);
         } else if (r.reason === "running-without-cdp") {
           console.error(
+            app.id === "codex" ? `Codex 正在普通模式运行，调试端口 ${port} 未开启。请保存工作并完全退出（含托盘），再从「Codex 美化版」启动。` :
             `A ${app.appName} instance is already running without the debug port, so the single-instance lock ` +
               `would immediately close the new process's CDP port.\n` +
-              `Quit ${app.appName} completely (including any tray icon), then run \`zcode-beautify launch\` again.`
+              `Quit ${app.appName} completely (including any tray icon), then run \`${serviceName()} launch\` again.`
           );
           process.exitCode = 1;
         } else {
           console.log(`${app.appName} already reachable on port ${port}.`);
+        }
+        if (cmd === "start" && r.reason !== "running-without-cdp") {
+          if (codex) {
+            if (await codex.codexService(port, apiPort) === undefined) await startServeDetached(port, apiPort);
+            if (!process.exitCode) await codex.waitForCodexPanel(port, apiPort);
+            break;
+          }
+          const { existingServePid } = await import("./core/server.js");
+          if (await existingServePid(apiPort) === undefined) await startServeDetached(port, apiPort);
+          else {
+            const health = await fetch("http://127.0.0.1:" + apiPort + "/api/health", { signal: AbortSignal.timeout(2000) });
+            const info = await health.json() as { cdpPort: number };
+            if (info.cdpPort !== port) throw new Error("Service is attached to another CDP port.");
+            console.log("Beautify service already running.");
+          }
         }
         break;
       }
@@ -263,7 +320,7 @@ async function main(): Promise<void> {
         gateNotice();
         const image = rest.find((a) => !a.startsWith("--"));
         if (!image) {
-          console.error(USAGE);
+          console.error(usage());
           process.exitCode = 1;
           return;
         }
@@ -285,7 +342,7 @@ async function main(): Promise<void> {
         gateNotice();
         const scenePath = rest.find((a) => !a.startsWith("--"));
         if (!scenePath) {
-          console.error(USAGE);
+          console.error(usage());
           process.exitCode = 1;
           return;
         }
@@ -304,7 +361,7 @@ async function main(): Promise<void> {
         });
         console.log(`Scene ${scene.fromCache ? "loaded from cache" : "imported"} (${scene.hash.slice(0, 8)}) and applied to ${windows} window(s).`);
         if (!served) {
-          console.log("Motion requires the serve media endpoint: run `zcode-beautify serve --detach`, then `zcode-beautify colors`.");
+          console.log("Motion requires the serve media endpoint: run `" + serviceName() + " serve --detach`, then `" + serviceName() + " colors`.");
         }
         break;
       }
@@ -325,13 +382,14 @@ async function main(): Promise<void> {
           const { listTargets, pickRendererTargets } = await import("./core/cdp.js");
           const targets = pickRendererTargets(await listTargets(port));
           console.log(`CDP reachable on port ${port}; ${targets.length} renderer target(s):`);
+          if (app.id === "codex" && !targets.length) process.exitCode = 1;
           for (const t of targets) console.log(`  - [${t.id}] ${t.title} ${t.url}`);
         } catch (err) {
           console.log(`CDP not reachable on port ${port}: ${(err as Error).message}`);
           console.log(
             `If ${app.appName} is running, it was probably started from an entry that lacks the debug flag.\n` +
-              `Run \`zcode-beautify repair-launchers\` (add --dry-run to preview) to fix every entry,\n` +
-              `then quit ${app.appName} completely and start it from one of the fixed shortcuts.`
+              (app.id === "codex" ? "Quit the desktop app completely, then use Start-Codex-Beautify.cmd or node dist/cli.js start." : `Run \`zcode-beautify repair-launchers\` (add --dry-run to preview) to fix every entry,\n` +
+              `then quit ${app.appName} completely and start it from one of the fixed shortcuts.`)
           );
           process.exitCode = 1;
         }
@@ -515,7 +573,7 @@ async function main(): Promise<void> {
           break;
         }
         console.error(`unknown overlay subcommand "${sub}" (expected install | remove | status | finalize)`);
-        console.log(USAGE);
+        console.log(usage());
         process.exitCode = 1;
         break;
       }
@@ -525,7 +583,7 @@ async function main(): Promise<void> {
       }
       case "serve": {
         gateNotice();
-        const apiPort = Number(flag("--api-port") ?? app.apiPort);
+        const apiPort = Number(flag("--api-port") ?? loadConfig().apiPort ?? app.apiPort);
         if (has("--detach")) {
           await startServeDetached(port, apiPort);
           break;
@@ -537,10 +595,10 @@ async function main(): Promise<void> {
       case "help":
       case "--help":
       case "-h":
-        console.log(USAGE);
+        console.log(usage());
         break;
       default:
-        console.log(USAGE);
+        console.log(usage());
         if (cmd !== undefined) process.exitCode = 1;
     }
   } catch (err) {
@@ -554,7 +612,6 @@ async function main(): Promise<void> {
  * the terminal, agent session, or command invocation that started it is gone.
  */
 async function startServeDetached(cdpPort: number, apiPort: number): Promise<void> {
-  const { spawn } = await import("node:child_process");
   const { existingServePid } = await import("./core/server.js");
 
   // The child's own duplicate check runs in the background where nobody can see
@@ -571,13 +628,15 @@ async function startServeDetached(cdpPort: number, apiPort: number): Promise<voi
   fs.mkdirSync(dataDir(), { recursive: true });
   const logFile = path.join(dataDir(), "serve.log");
   const out = fs.openSync(logFile, "a");
-  const child = spawn(
-    process.execPath,
-    [process.argv[1], "serve", "--port", String(cdpPort), "--api-port", String(apiPort)],
-    { detached: true, stdio: ["ignore", out, out], windowsHide: true }
-  );
-  child.unref();
-  fs.closeSync(out);
+  try {
+    await spawnDetached(
+      "beautify service", process.execPath,
+      [process.argv[1], "serve", "--target", target().id, "--port", String(cdpPort), "--api-port", String(apiPort)],
+      { stdio: ["ignore", out, out] },
+    );
+  } finally {
+    fs.closeSync(out);
+  }
 
   // A detached spawn reports nothing, so confirm the service really came up.
   for (let i = 0; i < 20; i++) {
@@ -586,8 +645,8 @@ async function startServeDetached(cdpPort: number, apiPort: number): Promise<voi
       const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`, {
         signal: AbortSignal.timeout(1000),
       });
-      const body = (await res.json()) as { service?: string; pid?: number };
-      if (body?.service === "zcode-beautify") {
+      const body = (await res.json()) as { service?: string; pid?: number; target?: string };
+      if (body?.service === serviceName() && (body.target ?? "zcode") === target().id) {
         console.log(`Beautify service running on http://127.0.0.1:${apiPort} (pid ${body.pid}).`);
         console.log(`Log: ${logFile}`);
         return;

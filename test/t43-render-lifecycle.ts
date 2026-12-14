@@ -100,7 +100,9 @@ check("one draw is on top of the video in the layer", doc.getElementById("zcode-
 // --- 20 further injections (each with a different stylesheet) ---------------
 const firstVideo = video();
 const firstCanvas = canvas();
+const drawsBeforeReplay = dom.draws();
 for (let i = 0; i < 20; i++) w.eval(boot({ css: `${CSS_A}/*${i}*/` }));
+check("unrelated style pushes do not redraw the video", dom.draws() === drawsBeforeReplay);
 check("20 injections keep ONE live video element", video() === firstVideo && doc.querySelectorAll("#zcode-beautify-wallpaper video:not([data-zb-retired])").length === 1);
 check("20 injections keep ONE canvas", canvas() === firstCanvas && doc.querySelectorAll("canvas#zcode-beautify-gl").length === 1);
 check("20 injections keep ONE frame callback", dom.frameCbCount() === 1, String(dom.frameCbCount()));
@@ -131,9 +133,19 @@ dom.setHidden(true);
 check("hidden cancels the frame callback", dom.frameCbCount() === 0);
 check("hidden pauses the video", video().paused === true);
 check("hidden keeps the engine object", !!w.__zcodeBeautify.wallpaperRender);
+const beforeHide = glState();
+const hiddenConfig = boot({ css: CSS_B, wallpaperRender: renderCfg({ scale: 1, blurPx: 9, maxFps: 30 }) });
+w.eval(hiddenConfig);
+w.eval(hiddenConfig);
+Object.defineProperty(w, "devicePixelRatio", { configurable: true, value: 1.25 });
+dom.tickTimers();
+check("hidden configuration and DPR updates defer all rendering", glState().frames === beforeHide.frames && dom.uploads() === beforeHide.uploads);
 dom.setHidden(false);
 check("resume re-arms exactly one callback", dom.frameCbCount() === 1);
 check("resume plays the same instance", video() === firstVideo && video().paused === false);
+check("resume applies deferred settings once with the cached video", glState().frames === beforeHide.frames + 1 && glState().width === 1600 && glState().dpr === 1.25 && dom.uploads() === beforeHide.uploads);
+w.eval(hiddenConfig);
+check("identical visible configuration skips all passes", glState().frames === beforeHide.frames + 1);
 
 // --- source switch: old decoder retired, callback lives on the new element --
 const oldVideo = video();
@@ -173,6 +185,40 @@ check("reset drops the frame callback", dom.frameCbCount() === 0);
 check("reset releases the render controller", !w.__zcodeBeautify.wallpaperRender);
 
 dom.close();
+
+{
+  const display = createWallpaperDom();
+  display.w.eval(boot());
+  const media = display.doc.querySelector("video")!;
+  const readQuality = media.getVideoPlaybackQuality.bind(media);
+  let qualityReads = 0;
+  media.getVideoPlaybackQuality = () => { qualityReads++; return readQuality(); };
+  let presentedFrames = 0;
+  for (let tick = 0; tick < 1440; tick++) {
+    const timestamp = 1000 + tick * 1000 / 144;
+    const frame = Math.floor(tick * 30 / 144) + 1;
+    if (frame > presentedFrames) {
+      presentedFrames = frame;
+      display.advanceFrames(1);
+      media.currentTime = (frame - 1) / 30;
+      display.fireFrames(timestamp, { mediaTime: media.currentTime, presentedFrames });
+    }
+    display.tickRaf(timestamp);
+  }
+  check("144 Hz samples playback quality once per second", qualityReads === 10, String(qualityReads));
+  check("30 fps source still uploads every frame plus the initial frame", display.uploads() === 301 && display.frameCbCount() === 1, String(display.uploads()));
+  const controller = display.w.__zcodeBeautify.wallpaperRender;
+  const beforeResize = controller.state();
+  display.setHidden(true);
+  Object.defineProperty(media, "videoWidth", { configurable: true, value: 1280 });
+  Object.defineProperty(media, "videoHeight", { configurable: true, value: 720 });
+  controller.configure(renderCfg({ blurPx: 6 }));
+  display.setHidden(false);
+  const afterResize = controller.state();
+  check("changed source size is uploaded before drawing a resized texture", afterResize.srcWidth === 1280 && afterResize.srcHeight === 720 &&
+    afterResize.uploads === beforeResize.uploads + 1 && afterResize.frames === beforeResize.frames + 1);
+  display.close();
+}
 
 // --- transition stress: 10 rapid switches, hide mid-way, DPR change, reset --
 {

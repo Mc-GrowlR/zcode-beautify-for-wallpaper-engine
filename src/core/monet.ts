@@ -15,7 +15,7 @@ import {
 
 export interface WallpaperAssets {
   /** Processed wallpaper as a data URI (resized + JPEG-compressed). */
-  dataUri: string;
+  dataUri?: string;
   /** MD3 source color extracted from the image (ARGB int). */
   sourceArgb: number;
   /** Light and dark MD3 themes generated from the source color. */
@@ -35,7 +35,12 @@ export interface ImageFocus {
 const MAX_WIDTH = 2560;
 const JPEG_QUALITY = 82;
 
-export async function loadWallpaper(imagePath: string, maxDimension = MAX_WIDTH): Promise<WallpaperAssets> {
+export async function loadWallpaper(
+  imagePath: string,
+  maxDimension = MAX_WIDTH,
+  includeDataUri = true,
+  analysis?: WallpaperAssets,
+): Promise<WallpaperAssets> {
   // Raise the decoder memory caps: modern wallpapers (phone shots, 4K PNGs)
   // blow past the defaults, and the failure mode was nasty — a 4s wait,
   // then a throw that silently dropped the wallpaper entirely. The typed
@@ -62,9 +67,10 @@ export async function loadWallpaper(imagePath: string, maxDimension = MAX_WIDTH)
     image.resize({ w: Math.round(width * scale), h: Math.round(height * scale) });
   }
 
-  const sourceArgb = extractSourceColor(image.bitmap);
-  const theme = themeFromSourceColor(sourceArgb);
-  const focus = analyzeFocus(image.bitmap);
+  const sourceArgb = analysis?.sourceArgb ?? extractSourceColor(image.bitmap);
+  const theme = analysis?.theme ?? themeFromSourceColor(sourceArgb);
+  const focus = analysis?.focus ?? analyzeFocus(image.bitmap);
+  if (!includeDataUri) return { sourceArgb, theme, focus };
 
   const jpeg = await image.getBuffer("image/jpeg", { quality: JPEG_QUALITY });
   const dataUri = `data:image/jpeg;base64,${jpeg.toString("base64")}`;

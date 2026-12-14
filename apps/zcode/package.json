@@ -1,0 +1,9 @@
+{
+  "name": "@beautify/zcode",
+  "private": true,
+  "scripts": {
+    "build": "node ../../scripts/host.mjs build zcode",
+    "package": "node ../../scripts/host.mjs package zcode",
+    "deploy": "node ../../scripts/host.mjs install zcode"
+  }
+}

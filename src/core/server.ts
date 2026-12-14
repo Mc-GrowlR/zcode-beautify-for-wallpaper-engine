@@ -18,13 +18,12 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   CdpConnection,
-  buildBootstrapScript,
   buildResetScript,
   isUpdaterTarget,
   listTargets,
   pickRendererTargets,
 } from "./cdp.js";
-import { buildPayload, DEFAULT_CONFIG, normalizeBubbleLook, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, resolveSpinnerImageRef, type BeautifyConfig, type RotationConfig, type RotationEntry, type RotationMode, type RotationPlan } from "./inject.js";
+import { buildPayload, DEFAULT_CONFIG, isLibraryWallpaperPath, normalizeBubbleLook, normalizeChatLoadLook, normalizeChatLook, normalizeFabLook, normalizeListPaging, normalizeTaskSpinnerLook, resolveSpinnerImageRef, type BeautifyConfig, type RotationConfig, type RotationEntry, type RotationMode, type RotationPlan } from "./inject.js";
 import { normalizeComponentLook } from "./componentLook.js";
 import { normalizePrism } from "./prism.js";
 import { mergeWallpaperRender, normalizeWallpaperRender, sanitizeWallpaperRenderPatch, mergeWallpaperEffects, normalizeWallpaperEffects, sanitizeWallpaperEffectsPatch } from "./wallpaperRender.js";
@@ -32,7 +31,8 @@ import { loadWallpaper, extractPalette, type WallpaperAssets } from "./monet.js"
 import { themeFromSourceColor, argbFromRgb } from "@material/material-color-utilities";
 import { buildPanelScript } from "../panel/panelScript.js";
 import { VERSION, FORK_URL, cmpVersion } from "../version.js";
-import { dataDir, loadConfig, saveConfig } from "./launch.js";
+import { dataDir, loadConfig, saveConfig, updateConfig } from "./launch.js";
+import { boundedSend, clearTheme, evaluateChecked, publishTheme, themeSnapshot, type ThemeSession } from "./themeSession.js";
 import { fallbackCdpPorts, target as appTarget } from "./target.js";
 import { cleanupLaunchEntries, markExperimentalDisabled } from "./experimental.js";
 import { hostPluginDisabled } from "./pluginGate.js";
@@ -43,6 +43,10 @@ import { getInstallGuide, checkFfmpeg } from "./dependencyCheck.js";
 import { execFileP, openFolderCommand } from "./exec.js";
 import { scenesCacheRoot } from "./cacheManager.js";
 import { readGoalSessions, readSessionPreview, sessionDbPath } from "./sessionStore.js";
+import { forRenderer } from "./cdp.js";
+import { attachCodexPanel, codexFileUrl } from "./codexBridge.js";
+import { installationId } from "./codexInstallation.js";
+import { codexPanelProbe } from "./codexBridge.js";
 import type { RepairReport } from "./launchers.js";
 
 const MAX_WALLPAPER_BYTES = 20 * 1024 * 1024;
@@ -71,19 +75,28 @@ export interface ServeOptions {
   apiPort: number;
 }
 
-interface HeldSession {
+interface HeldSession extends ThemeSession {
   conn: CdpConnection;
-  themeScriptId?: string;
+  panelReady?: boolean;
+  documentRevision?: number;
 }
+
 
 // Decoded image + extracted theme, reused across slider updates so the panel
 // feels instant. A small LRU (not a single slot): rotation and library clicks
 // alternate between several wallpapers and a single slot re-decoded on every
 // switch.
-const assetsCache = new Map<string, { mtimeMs: number; assets: WallpaperAssets }>();
+type AssetVersion = Pick<fs.Stats, "mtimeMs" | "ctimeMs" | "size">;
+const assetsCache = new Map<string, { version: AssetVersion; assets: WallpaperAssets }>();
+const pendingAssets = new Map<string, Promise<WallpaperAssets>>();
 
-function rememberAssets(file: string, mtimeMs: number, assets: WallpaperAssets): void {
-  assetsCache.set(file, { mtimeMs, assets });
+function sameVersion(left: AssetVersion, right: AssetVersion): boolean {
+  return left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs && left.size === right.size;
+}
+
+function rememberAssets(file: string, version: AssetVersion, assets: WallpaperAssets): void {
+  assetsCache.delete(file);
+  assetsCache.set(file, { version, assets });
   if (assetsCache.size > 6) {
     assetsCache.delete(assetsCache.keys().next().value as string);
   }
@@ -100,7 +113,7 @@ function rememberAssets(file: string, mtimeMs: number, assets: WallpaperAssets):
  * asynchronously after injection so the disk write never delays the first
  * paint. A schema bump discards old shapes.
  */
-const ASSET_CACHE_SCHEMA = 3;
+const ASSET_CACHE_SCHEMA = 4;
 const ASSET_CACHE_MAX_DATA_URI = 12 * 1024 * 1024;
 const ASSET_CACHE_MAX_FILES = 12;
 
@@ -109,24 +122,27 @@ function assetCacheFile(sourcePath: string): string {
   return path.join(dataDir(), "assets", key + ".json");
 }
 
-function readAssetCache(sourcePath: string, mtimeMs: number, size: number): WallpaperAssets | undefined {
+function readAssetCache(sourcePath: string, version: AssetVersion, includeDataUri: boolean): WallpaperAssets | undefined {
   try {
     const raw = JSON.parse(fs.readFileSync(assetCacheFile(sourcePath), "utf8")) as {
       schema?: number;
       sourcePath?: string;
       mtimeMs?: number;
+      ctimeMs?: number;
       size?: number;
       assets?: { dataUri?: string; sourceArgb?: number; focus?: WallpaperAssets["focus"] };
     };
-    if (raw?.schema !== ASSET_CACHE_SCHEMA) return undefined;
-    if (raw.sourcePath !== path.resolve(sourcePath) || raw.mtimeMs !== mtimeMs || raw.size !== size) return undefined;
+    if (raw?.schema !== 3 && raw?.schema !== ASSET_CACHE_SCHEMA) return undefined;
+    if (raw.sourcePath !== path.resolve(sourcePath) || raw.mtimeMs !== version.mtimeMs || raw.size !== version.size) return undefined;
+    if (raw.schema === ASSET_CACHE_SCHEMA && raw.ctimeMs !== version.ctimeMs) return undefined;
     const cached = raw.assets;
-    if (!cached || typeof cached.dataUri !== "string" || typeof cached.sourceArgb !== "number" || !cached.focus) return undefined;
+    if (!cached || typeof cached.sourceArgb !== "number" || !cached.focus) return undefined;
+    if ((cached.dataUri !== undefined || raw.schema === 3) && (typeof cached.dataUri !== "string" || !cached.dataUri)) return undefined;
     // TonalPalette/Scheme are class instances with methods — JSON would strip
     // tone()/etc. Rebuild the theme from the cached source ARGB (pure math,
     // ~1 ms) instead of persisting the instance.
     return {
-      dataUri: cached.dataUri,
+      dataUri: includeDataUri ? cached.dataUri : undefined,
       sourceArgb: cached.sourceArgb,
       focus: cached.focus,
       theme: themeFromSourceColor(cached.sourceArgb),
@@ -136,15 +152,17 @@ function readAssetCache(sourcePath: string, mtimeMs: number, size: number): Wall
   }
 }
 
-function writeAssetCache(sourcePath: string, mtimeMs: number, size: number, assets: WallpaperAssets): void {
+function writeAssetCache(sourcePath: string, version: AssetVersion, assets: WallpaperAssets): void {
   try {
-    if (assets.dataUri.length > ASSET_CACHE_MAX_DATA_URI) return;
+    if (assets.dataUri && assets.dataUri.length > ASSET_CACHE_MAX_DATA_URI) return;
     const file = assetCacheFile(sourcePath);
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
     const body = JSON.stringify({
       schema: ASSET_CACHE_SCHEMA,
       sourcePath: path.resolve(sourcePath),
-      mtimeMs,
-      size,
+      mtimeMs: version.mtimeMs,
+      ctimeMs: version.ctimeMs,
+      size: version.size,
       assets: {
         dataUri: assets.dataUri,
         sourceArgb: assets.sourceArgb,
@@ -152,10 +170,10 @@ function writeAssetCache(sourcePath: string, mtimeMs: number, size: number, asse
       },
     });
     fs.promises.mkdir(path.dirname(file), { recursive: true })
-      .then(() => fs.promises.writeFile(file + ".tmp", body))
-      .then(() => fs.promises.rename(file + ".tmp", file))
+      .then(() => fs.promises.writeFile(temporary, body))
+      .then(() => fs.promises.rename(temporary, file))
       .then(() => pruneAssetCache())
-      .catch(() => { /* cache is best effort */ });
+      .catch(() => fs.promises.rm(temporary, { force: true }).catch(() => {}));
   } catch {
     /* cache is best effort */
   }
@@ -202,7 +220,7 @@ async function themeThumbFor(source: string): Promise<string> {
   if (!isInsideDataDir(source)) return source;
   const thumb = path.join(thumbDir(), path.basename(source) + ".jpg");
   try {
-    if (!fs.existsSync(thumb)) {
+    if (!fs.existsSync(thumb) || fs.statSync(thumb).mtimeMs < fs.statSync(source).mtimeMs) {
       const exe = await ffmpegPath();
       if (!exe) return source;
       fs.mkdirSync(thumbDir(), { recursive: true });
@@ -225,38 +243,45 @@ function withPinnedTheme(assets: WallpaperAssets, config: BeautifyConfig): Wallp
   return { ...assets, theme: themeFromSourceColor(argbFromRgb(r, g, b)) };
 }
 
-async function getAssets(config: BeautifyConfig): Promise<WallpaperAssets | undefined> {
-  const wallpaperPath = config.wallpaperPath;
-  if (!wallpaperPath || !fs.existsSync(wallpaperPath)) return undefined;
-  // Cache keyed by the SELECTED wallpaper (video loop or image), not the
-  // derived thumb: a hit must skip themeThumbFor entirely — that call probes
-  // ffmpeg (~230 ms when absent) before it can even look at the decoded cache.
-  const wallpaperStat = fs.statSync(wallpaperPath);
-  const mtimeMs = wallpaperStat.mtimeMs;
-  const cached = assetsCache.get(wallpaperPath);
-  if (cached?.mtimeMs === mtimeMs) {
-    assetsCache.delete(wallpaperPath);
-    assetsCache.set(wallpaperPath, cached); // refresh LRU position
-    return withPinnedTheme(cached.assets, config);
+async function loadAssetVersion(sourcePath: string, version: AssetVersion, includeDataUri: boolean, analysis?: WallpaperAssets): Promise<WallpaperAssets> {
+  const existing = analysis ?? readAssetCache(sourcePath, version, includeDataUri);
+  if (existing && (!includeDataUri || existing.dataUri)) {
+    rememberAssets(sourcePath, version, existing);
+    return existing;
   }
-  const disk = readAssetCache(wallpaperPath, mtimeMs, wallpaperStat.size);
-  if (disk) {
-    rememberAssets(wallpaperPath, mtimeMs, disk);
-    return withPinnedTheme(disk, config);
+  const sample = isLibraryWallpaperPath(sourcePath) ? await themeThumbFor(sourcePath) : sourcePath;
+  const assets = await loadWallpaper(sample, undefined, includeDataUri, existing);
+  if (!sameVersion(version, fs.statSync(sourcePath))) throw new Error("Wallpaper changed during decoding");
+  rememberAssets(sourcePath, version, assets);
+  writeAssetCache(sourcePath, version, assets);
+  return assets;
+}
+
+async function loadSourceAssets(wallpaperPath: string, config: BeautifyConfig): Promise<WallpaperAssets> {
+  const video = config.mediaType === "video";
+  if (video && !fs.existsSync(wallpaperPath)) throw new Error("Missing wallpaper video");
+  const sourcePath = path.resolve(video ? path.join(path.dirname(wallpaperPath), "poster.jpg") : wallpaperPath);
+  const includeDataUri = config.wallpaperVisible && !config.sceneVideoUrl && !isLibraryWallpaperPath(wallpaperPath);
+  const version = fs.statSync(sourcePath);
+  const cached = assetsCache.get(sourcePath);
+  const current = cached && sameVersion(cached.version, version) ? cached.assets : undefined;
+  if (current && (!includeDataUri || current.dataUri)) {
+    rememberAssets(sourcePath, version, current);
+    return current;
   }
-  // Scene wallpaper: wallpaperPath is the loop VIDEO — jimp can't decode it.
-  // The poster frame next to the loop carries the Monet source colors.
-  // Library images sample a small ffmpeg-generated thumb instead.
-  const sourcePath =
-    config.mediaType === "video"
-      ? path.join(path.dirname(wallpaperPath), "poster.jpg")
-      : await themeThumbFor(wallpaperPath);
-  if (!fs.existsSync(sourcePath)) return undefined;
+  const key = JSON.stringify([sourcePath, version.mtimeMs, version.ctimeMs, version.size, includeDataUri]);
+  let pending = pendingAssets.get(key);
+  if (!pending) {
+    pending = loadAssetVersion(sourcePath, version, includeDataUri, current).finally(() => pendingAssets.delete(key));
+    pendingAssets.set(key, pending);
+  }
+  return pending;
+}
+
+export async function getAssets(config: BeautifyConfig): Promise<WallpaperAssets | undefined> {
+  if (!config.wallpaperPath) return undefined;
   try {
-    const assets = await loadWallpaper(sourcePath);
-    rememberAssets(wallpaperPath, mtimeMs, assets);
-    writeAssetCache(wallpaperPath, mtimeMs, wallpaperStat.size, assets);
-    return withPinnedTheme(assets, config);
+    return withPinnedTheme(await loadSourceAssets(config.wallpaperPath, config), config);
   } catch {
     return undefined; // undecodable wallpaper: inject without Monet rather than not at all
   }
@@ -716,12 +741,12 @@ function withMediaToken(url: string): string {
   return url + (url.includes("?") ? "&" : "?") + "t=" + mediaToken;
 }
 
-async function registerScript(
-  session: HeldSession,
-  source: string
-): Promise<string> {
-  const { identifier } = await session.conn.send("Page.addScriptToEvaluateOnNewDocument", { source });
-  return identifier;
+let sessionQueue = Promise.resolve();
+
+function ordered<Result>(operation: () => Promise<Result>): Promise<Result> {
+  const result = sessionQueue.then(operation);
+  sessionQueue = result.then(() => {}, () => {});
+  return result;
 }
 
 async function holdSession(
@@ -732,6 +757,18 @@ async function holdSession(
 ): Promise<void> {
   if (!target.webSocketDebuggerUrl) return;
   const conn = await CdpConnection.connect(target.webSocketDebuggerUrl);
+  try {
+    await ordered(async () => {
+      if (shuttingDown) throw new Error("Service is shutting down");
+      await installSession(target.id, conn, { ...currentConfig(), port: config.port, apiPort }, apiPort, opts);
+    });
+  } catch (error) {
+    conn.close();
+    throw error;
+  }
+}
+
+async function installSession(targetId: string, conn: CdpConnection, config: BeautifyConfig, apiPort: number, opts: { panel?: boolean }) {
   // Fast startup polling can reach a page target before its renderer is ready
   // to answer; an unbounded Page.enable would freeze the whole poll loop.
   await boundedSend(conn.send("Page.enable"), 4000);
@@ -745,72 +782,46 @@ async function holdSession(
   const assets = await getAssets(config);
   const assetsMs = Date.now() - injectAt;
   const payload = buildPayload(lookConfigFor(config), assets, mediaToken);
-  const bootstrap = buildBootstrapScript({
-    css: payload.css,
-    wallpaperDataUri: payload.wallpaperDataUri,
-    videoSrc: payload.videoSrc,
-    posterSrc: payload.posterSrc,
-    fit: payload.fit,
-    transition: payload.transition,
-    kenBurns: payload.kenBurns,
-    videoVolume: payload.videoVolume,
-    chatLook: payload.chatLook,
-    bubbleLook: payload.bubbleLook,
-    prism: payload.prism,
-    spinnerLook: payload.taskSpinnerLook,
-    chatLoadLook: payload.chatLoadLook,
-    listPaging: payload.listPaging,
-    startupClean: payload.startupClean,
-    chatUi: payload.chatUi,
-    startupProbe: payload.startupProbe,
-    previewApi: payload.previewApi,
-    goalApi: payload.goalApi,
-    wallpaperRender: payload.wallpaperRender,
-    wallpaperEffects: payload.wallpaperEffects,
-  });
-  const { identifier } = await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: bootstrap,
-  }));
-  session.themeScriptId = identifier;
-  // Runtime.evaluate does NOT reject when the script throws — same check as
-  // the panel below, or a broken theme fails silently.
-  const bootEval = await boundedSend(conn.send("Runtime.evaluate", { expression: bootstrap, returnByValue: true }));
-  if (bootEval?.exceptionDetails) {
-    console.error(`serve: theme bootstrap threw — ${JSON.stringify(bootEval.exceptionDetails).slice(0, 400)}`);
-  }
+  const bootstrapBytes = await publishTheme(session, themeSnapshot(payload));
 
   // The update-status window gets the wallpaper but never the panel — there
   // is nothing to interact with on a download-progress page.
   if (opts.panel === false) {
-    held.set(target.id, session);
+    held.set(targetId, session);
     return;
   }
 
   const app = appTarget();
+  if (app.id === "codex") {
+    conn.on("Runtime.executionContextsCleared", () => {
+      session.panelReady = false;
+      session.documentRevision = (session.documentRevision ?? 0) + 1;
+    });
+    await boundedSend(attachCodexPanel(conn, apiPort, mediaToken));
+  }
   const panelScript = buildPanelScript(apiPort, mediaToken, config.startupClean !== false, {
     appName: app.appName,
     chatUi: app.supportsChatUi,
     hasUpdater: app.updaterUrlIncludes.length > 0,
   });
-  await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", { source: panelScript }), 8000);
+  await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", { source: forRenderer(panelScript) }), 8000);
   // Runtime.evaluate does NOT reject when the script itself throws — surface
   // exceptionDetails or a broken panel fails silently ("injected" in the log).
-  const panelEval = await boundedSend(conn.send("Runtime.evaluate", { expression: panelScript, returnByValue: true }));
-  if (panelEval?.exceptionDetails) {
-    console.error(`serve: panel script threw — ${JSON.stringify(panelEval.exceptionDetails).slice(0, 400)}`);
-  }
+  const revision = session.documentRevision;
+  const ready = await evaluateChecked(session, app.id === "codex" ? panelScript + "\n;" + codexPanelProbe : panelScript);
+  if (app.id === "codex") session.panelReady = revision === session.documentRevision && ready === true;
   if (process.env.BEAUTIFY_TIMING === "1") {
     console.error(`serve: inject timing ${JSON.stringify({
-      target: target.id,
+      target: targetId,
       totalMs: Date.now() - injectAt,
       assetsMs,
       assetCache: assets ? "loaded" : "none",
-      bootstrapChars: bootstrap.length,
+      bootstrapBytes,
       panelChars: panelScript.length,
     })}`);
   }
 
-  held.set(target.id, session);
+  held.set(targetId, session);
 }
 
 /** Re-evaluates the theme bootstrap in every live session after a config change. */
@@ -821,66 +832,27 @@ async function holdSession(
  * forever and poll stops re-injecting. Every push/inject send is therefore
  * time-bounded; a timeout drops the session so the next poll re-holds it.
  */
-function boundedSend<T>(p: Promise<T>, ms = 8000): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('CDP send timed out')), ms)),
-  ]);
+async function pushConfigToSessions(config: BeautifyConfig): Promise<number> {
+  return ordered(() => pushOrdered(config));
 }
 
-async function pushConfigToSessions(config: BeautifyConfig): Promise<number> {
+async function pushOrdered(config: BeautifyConfig): Promise<number> {
+  if (shuttingDown || held.size === 0) return 0;
   const assets = await getAssets(config);
   const payload = buildPayload(lookConfigFor(config), assets, mediaToken);
-  const bootstrap = buildBootstrapScript({
-    css: payload.css,
-    wallpaperDataUri: payload.wallpaperDataUri,
-    videoSrc: payload.videoSrc,
-    posterSrc: payload.posterSrc,
-    fit: payload.fit,
-    transition: payload.transition,
-    kenBurns: payload.kenBurns,
-    videoVolume: payload.videoVolume,
-    chatLook: payload.chatLook,
-    bubbleLook: payload.bubbleLook,
-    prism: payload.prism,
-    spinnerLook: payload.taskSpinnerLook,
-    chatLoadLook: payload.chatLoadLook,
-    listPaging: payload.listPaging,
-    startupClean: payload.startupClean,
-    chatUi: payload.chatUi,
-    startupProbe: payload.startupProbe,
-    previewApi: payload.previewApi,
-    goalApi: payload.goalApi,
-    wallpaperRender: payload.wallpaperRender,
-    wallpaperEffects: payload.wallpaperEffects,
-  });
+  const snapshot = themeSnapshot(payload);
   let ok = 0;
   for (const [id, session] of held) {
+    if (shuttingDown) break;
     try {
-      if (session.themeScriptId) {
-        await session.conn
-          .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId })
-          .catch(() => {});
-      }
-      session.themeScriptId = await boundedSend(registerScript(session, bootstrap));
-      const evalRes = await boundedSend(session.conn.send("Runtime.evaluate", { expression: bootstrap, returnByValue: true }));
-      // Runtime.evaluate does NOT reject on script errors — without this the
-      // fast paths can fail silently while the caller reports success.
-      if (evalRes?.exceptionDetails) {
-        console.warn(`serve: bootstrap threw in a held session: ${JSON.stringify(evalRes.exceptionDetails).slice(0, 300)}`);
-      }
+      await publishTheme(session, snapshot);
       // Audio belt-and-braces: apply the volume DIRECTLY as well. The page-side
       // assignment lives inside the bootstrap's fast path and proved flaky in
       // the wild (a stray null write); this idempotent pass guarantees the
       // <video> ends up at the configured volume whatever happened before.
       const vv = Math.max(0, Math.min(100, Math.round(payload.videoVolume ?? 0)));
-      await boundedSend(
-        session.conn
-          .send("Runtime.evaluate", {
-            expression: `(function(){var v=document.getElementById('zcode-beautify-video');if(v){v.muted=${JSON.stringify(vv === 0)};v.volume=${(vv / 100).toFixed(3)};}})()`,
-            returnByValue: true,
-          }),
-      ).catch(() => {});
+      if (payload.videoSrc) await evaluateChecked(session,
+        `(function(){var video=document.getElementById('zcode-beautify-video');if(video){video.muted=${JSON.stringify(vv === 0)};video.volume=${(vv / 100).toFixed(3)};}})()`);
       ok++;
     } catch {
       session.conn.close();
@@ -911,8 +883,15 @@ async function poll(config: BeautifyConfig, apiPort: number): Promise<PollState>
     // never renders (zombie session). Ping each held session with a timeout
     // and drop the ones that do not answer.
     for (const [id, session] of [...held]) {
+      const revision = session.documentRevision;
+      const checkPanel = session.panelReady !== undefined;
       const alive = await Promise.race([
-        session.conn.send("Runtime.evaluate", { expression: "1" }).then(() => true, () => false),
+        session.conn.send("Runtime.evaluate", { expression: checkPanel ? forRenderer(codexPanelProbe) : "1" }).then(result => {
+          if (checkPanel && revision === session.documentRevision) {
+            session.panelReady = current.has(id) && !result?.exceptionDetails && result?.result?.value === true;
+          }
+          return true;
+        }, () => false),
         new Promise<boolean>((r) => setTimeout(() => r(false), 1500)),
       ]);
       if (!alive) {
@@ -981,6 +960,9 @@ async function poll(config: BeautifyConfig, apiPort: number): Promise<PollState>
     return { reachable: true, rendererTargets: targets.length, held: held.size, settled: targets.length > 0 && held.size >= targets.length };
   } catch {
     /* CDP not reachable; keep polling */
+    for (const session of held.values()) {
+      if (session.panelReady) session.panelReady = false;
+    }
     return { reachable: false, rendererTargets: 0, held: held.size, settled: false };
   }
 }
@@ -1009,8 +991,8 @@ export async function existingServePid(apiPort: number): Promise<number | undefi
     const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`, {
       signal: AbortSignal.timeout(1000),
     });
-    const body = (await res.json()) as { service?: string; pid?: number };
-    return body?.service === "zcode-beautify" ? body.pid : undefined;
+    const body = (await res.json()) as { service?: string; pid?: number; target?: string };
+    return body?.service === (appTarget().id === "codex" ? "codex-beautify" : "zcode-beautify") && (body.target ?? "zcode") === appTarget().id ? body.pid : undefined;
   } catch {
     return undefined;
   }
@@ -1111,6 +1093,7 @@ async function resolveCdpPort(preferred: number): Promise<number> {
 
 export async function startServe(opts: ServeOptions): Promise<void> {
   shuttingDown = false;
+  const codexId = appTarget().id === "codex" ? installationId() : undefined;
   const requestedCdpPort = opts.cdpPort;
   const apiPort = opts.apiPort;
   // Provisional port: the API/health endpoint must not wait for a slow or
@@ -1167,11 +1150,12 @@ export async function startServe(opts: ServeOptions): Promise<void> {
   // `serve --port N` must win over the port stored in the config file: reading
   // the merged config alone silently dialed the stored port while still
   // printing the flag's value.
-  const runtimeConfig = (): BeautifyConfig => ({ ...currentConfig(), port: cdpPort });
+  const runtimeConfig = (): BeautifyConfig => ({ ...currentConfig(), apiPort, port: cdpPort });
   /** What actually goes to disk — the CLI's --port is not a persisted setting. */
   const persisted = (config: BeautifyConfig): BeautifyConfig => ({
     ...config,
     port: currentConfig().port,
+    apiPort: currentConfig().apiPort,
   });
 
   /**
@@ -1278,6 +1262,11 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         }
       }
 
+      if (appTarget().id === "codex" && req.method === "POST" && url.pathname === "/api/refresh") {
+        sendJson(res, 200, { windows: await pushConfigToSessions(runtimeConfig()) });
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/api/config") {
         sendJson(res, 200, publicConfig(runtimeConfig()));
         return;
@@ -1286,31 +1275,23 @@ export async function startServe(opts: ServeOptions): Promise<void> {
       if (req.method === "POST" && url.pathname === "/api/config") {
         const raw = JSON.parse(await readBody(req));
         const patch = sanitize(raw);
-        const stored = runtimeConfig();
-        const config = { ...stored, ...patch };
-        // 动态壁纸渲染器: field-level merge over the STORED object so a push
-        // that only changes engine keeps scale/maxFps/preset (and vice versa).
-        if (patch.wallpaperRender) {
-          config.wallpaperRender = mergeWallpaperRender(stored.wallpaperRender, raw?.wallpaperRender);
-        }
-        if (patch.wallpaperEffects) {
-          config.wallpaperEffects = mergeWallpaperEffects(stored.wallpaperEffects, raw?.wallpaperEffects);
-        }
-        // While the day/night schedule runs, dim/blur are DERIVED — a slider
-        // edit retargets the current period's preset instead of the flat one.
-        if (config.dayNight?.enabled && (patch.dim !== undefined || patch.blur !== undefined)) {
-          const dn = config.dayNight;
-          const day = isDayPeriod(dn);
-          if (patch.dim !== undefined) {
-            if (day) dn.dayDim = patch.dim; else dn.nightDim = patch.dim;
-            config.dim = patch.dim;
+        const saved = updateConfig((stored) => {
+          const next = { ...DEFAULT_CONFIG, ...stored, ...patch };
+          if (patch.wallpaperRender) {
+            next.wallpaperRender = mergeWallpaperRender(stored.wallpaperRender, raw?.wallpaperRender);
           }
-          if (patch.blur !== undefined) {
-            if (day) dn.dayBlur = patch.blur; else dn.nightBlur = patch.blur;
-            config.blur = patch.blur;
+          if (patch.wallpaperEffects) {
+            next.wallpaperEffects = mergeWallpaperEffects(stored.wallpaperEffects, raw?.wallpaperEffects);
           }
-        }
-        saveConfig(persisted(config));
+          const schedule = next.dayNight;
+          if (schedule?.enabled) {
+            const day = isDayPeriod(schedule);
+            if (patch.dim !== undefined) schedule[day ? "dayDim" : "nightDim"] = patch.dim;
+            if (patch.blur !== undefined) schedule[day ? "dayBlur" : "nightBlur"] = patch.blur;
+          }
+          return next;
+        });
+        const config = { ...DEFAULT_CONFIG, ...saved, port: cdpPort, apiPort };
         const windows = await pushConfigToSessions(config).catch(() => 0);
         sendJson(res, 200, { ok: true, windows, ...publicConfig(config) });
         return;
@@ -1344,11 +1325,6 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         // Leaving the video fields set made buildPayload keep injecting the
         // OLD loop video: the upload "applied" while the wallpaper never
         // changed. An upload is always an image — clear the scene state.
-        const themeSrc = await themeThumbFor(dest);
-        const destStat = fs.statSync(dest);
-        const uploadedAssets = await loadWallpaper(themeSrc);
-        rememberAssets(dest, destStat.mtimeMs, uploadedAssets);
-        writeAssetCache(dest, destStat.mtimeMs, destStat.size, uploadedAssets);
         const nextCfg: BeautifyConfig = {
           ...config,
           wallpaperPath: dest,
@@ -1356,6 +1332,7 @@ export async function startServe(opts: ServeOptions): Promise<void> {
           sceneHash: undefined,
           sceneVideoUrl: undefined,
         };
+        await loadSourceAssets(dest, nextCfg);
         saveConfig(persisted(nextCfg));
         recordHistory({ label: safeBase + ext, kind: "image", path: dest, thumbUrl: `http://127.0.0.1:${apiPort}/media/lib/${encodeURIComponent(path.basename(dest))}` });
         const windows = await pushConfigToSessions(nextCfg).catch(() => 0);
@@ -1452,20 +1429,6 @@ export async function startServe(opts: ServeOptions): Promise<void> {
           fs.mkdirSync(dataDir(), { recursive: true });
           fs.writeFileSync(backupFile(), JSON.stringify(stored));
         }
-        for (const [id, session] of held) {
-          try {
-            if (session.themeScriptId) {
-              await session.conn
-                .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId })
-                .catch(() => {});
-              session.themeScriptId = undefined;
-            }
-            await session.conn.send("Runtime.evaluate", { expression: buildResetScript() });
-          } catch {
-            session.conn.close();
-            held.delete(id);
-          }
-        }
         // Without this the next rotation tick re-applied a playlist wallpaper
         // seconds after the reset — "restore default appearance" read broken.
         // enabled is cleared too: a later library delete / cache purge /
@@ -1487,6 +1450,17 @@ export async function startServe(opts: ServeOptions): Promise<void> {
           ...(cleared ? { rotation: cleared } : {}),
         };
         saveConfig(resetCfg);
+        await ordered(async () => {
+          for (const [id, session] of held) {
+            try {
+              await clearTheme(session);
+              await evaluateChecked(session, buildResetScript());
+            } catch {
+              session.conn.close();
+              held.delete(id);
+            }
+          }
+        });
         assetsCache.clear();
         sendJson(res, 200, { ok: true, hasBackup: true });
         return;
@@ -1512,10 +1486,14 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         const exp = loadConfig().experimental;
         sendJson(res, 200, {
           ok: true,
-          service: "zcode-beautify",
+          service: appTarget().id === "codex" ? "codex-beautify" : "zcode-beautify",
           // Which client this daemon serves — the MCP bootstrap and the CLI
           // must never attach to a daemon that beautifies the other app.
           target: appTarget().id,
+          ...(codexId === undefined ? {} : {
+            installationId: codexId,
+            panelCount: shuttingDown ? 0 : [...held.values()].filter(session => session.panelReady && session.conn.isOpen).length,
+          }),
           pid: process.pid,
           version: VERSION,
           uptimeMs: Date.now() - startedAt,
@@ -1571,6 +1549,11 @@ export async function startServe(opts: ServeOptions): Promise<void> {
         // Leave a beat for the response to flush, then stop for good: the
         // bootstrap only respawns a daemon while the gate is enabled.
         setTimeout(() => process.exit(0), 200).unref();
+        return;
+      }
+
+      if (appTarget().id === "codex" && ["/api/session-preview", "/api/goal-sessions", "/api/update-check"].includes(url.pathname)) {
+        sendJson(res, 404, { error: "Unavailable for Codex" });
         return;
       }
 
@@ -2332,10 +2315,10 @@ export async function startServe(opts: ServeOptions): Promise<void> {
             source: it.source,
             folder: it.folder ?? null,
             videoUrl: it.videoFile
-              ? `/media/we-video?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(path.basename(it.videoFile))}`
+              ? appTarget().id === "codex" ? codexFileUrl(path.join(it.dir, path.basename(it.videoFile))) : `/media/we-video?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(path.basename(it.videoFile))}`
               : null,
             previewUrl: it.previewName
-              ? `/media/we-preview?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(it.previewName)}`
+              ? appTarget().id === "codex" ? codexFileUrl(path.join(it.dir, path.basename(it.previewName))) : `/media/we-preview?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(it.previewName)}`
               : null,
           })),
         });
@@ -2588,16 +2571,11 @@ export async function startServe(opts: ServeOptions): Promise<void> {
    * into a window that is still alive between teardown and process exit.
    */
   async function teardownHeldSessions(): Promise<number> {
+    await sessionQueue;
     let cleared = 0;
     for (const [id, session] of held) {
       try {
-        if (session.themeScriptId) {
-          await boundedSend(
-            session.conn.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId }),
-            5000
-          ).catch(() => {});
-          session.themeScriptId = undefined;
-        }
+        await clearTheme(session).catch(() => {});
         await boundedSend(
           session.conn.send("Runtime.evaluate", {
             expression: buildResetScript("zcode-beautify", { disable: true }),

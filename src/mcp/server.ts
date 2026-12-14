@@ -10,7 +10,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { detectWallpaperType } from "../core/wallpaperType.js";
 import { dataDir, ensureExperimentalGate, experimentalEnabled, loadConfig } from "../core/launch.js";
-import { target } from "../core/target.js";
+import { target, serviceName } from "../core/target.js";
 import type { ChatLoadLookConfig, ChatLookConfig, FabLookConfig, ListPagingConfig, TaskSpinnerLookConfig } from "../core/inject.js";
 import { spawnServeDetached } from "../core/experimental.js";
 import { hostPluginState } from "../core/pluginGate.js";
@@ -144,7 +144,7 @@ function bootstrapServe(): void {
     // installed it before (and never opted out), stage a fresh patch. The
     // heavy 380 MB rebuild runs in a detached CLI process and is applied by
     // the monitor after the client exits — never on this MCP startup path.
-    import("../core/overlay.js").then((m) => m.autoHealOverlay()).catch(() => { /* best effort */ });
+    if (target().id === "zcode") import("../core/overlay.js").then((m) => m.autoHealOverlay()).catch(() => { /* best effort */ });
     // Self-heal launch entries: without the CDP flag a start-menu launch gets
     // no injection for the whole session — and ZCode's updater rebuilds the
     // Start Menu shortcut WITHOUT the flag, so this must run at every app
@@ -155,7 +155,7 @@ function bootstrapServe(): void {
     if (process.env.BEAUTIFY_TIMING === "1") {
       console.error(`mcp: bootstrap timing ${JSON.stringify({ hostMs: Math.round(hostMs), gateMs: Math.round(gateMs), totalMs: Math.round(performance.now() - startedAt), uptimeMs: Math.round(process.uptime() * 1000) })}`);
     }
-    if (!claimLauncherCheck()) return;
+    if (target().id === "codex" || !claimLauncherCheck()) return;
     import("../core/launchers.js")
       .then((m) =>
         m.repairLaunchers({ port: loadConfig().port ?? target().cdpPort }).then((report) => {
@@ -253,7 +253,7 @@ function hostDisabledNotice(): { content: Array<{ type: "text"; text: string }> 
 }
 
 const server = new McpServer({
-  name: "zcode-beautify",
+  name: serviceName(),
   version: VERSION,
 });
 
@@ -280,6 +280,21 @@ const APP = target().appName;
  */
 const rawRegister = server.registerTool.bind(server);
 server.registerTool = ((name: string, meta: Record<string, unknown>, handler: unknown) => {
+  if (target().id === "codex" && name === "repair_launchers") return;
+  if (APP === "Codex") {
+    if (name === "apply_options") {
+      meta.description = "Tune the Codex desktop wallpaper, color palette, composer, message column, activity icon or chat bubbles. Omitted fields stay unchanged.";
+      const fields = meta.inputSchema as Record<string, unknown>;
+      for (const key of Object.keys(fields)) {
+        if (/^(spinner$|chat_session_hover|chat_title_cites|chat_hide_elapsed_decimal|list_)/.test(key)) delete fields[key];
+      }
+    }
+    if (name === "enable_experimental") meta.description = "Opt in and start the local service. Codex must be launched with the unauthenticated loopback CDP port. Shortcuts remain unchanged.";
+    if (name === "disable_experimental") {
+      meta.description = "Stop the service and remove injected styles. Quit and reopen Codex normally to close its CDP port.";
+      meta.inputSchema = {};
+    }
+  }
   const branded =
     APP === "ZCode"
       ? meta
@@ -287,7 +302,7 @@ server.registerTool = ((name: string, meta: Record<string, unknown>, handler: un
           ...meta,
           title: typeof meta.title === "string" ? meta.title.replace(/ZCode/g, APP) : meta.title,
           description:
-            typeof meta.description === "string" ? meta.description.replace(/ZCode/g, APP) : meta.description,
+            typeof meta.description === "string" ? meta.description.replace(/ZCode/g, APP).replace(/zcode-beautify/g, serviceName()) : meta.description,
         };
   // A disabled plugin can still get an MCP process launched when a workspace
   // config overrides the global switch. Never let that stale process act:
@@ -404,7 +419,7 @@ server.registerTool(
       });
       const notes = served
         ? "Loop is streaming from the serve media endpoint."
-        : "serve is not running: the poster frame is applied as a static wallpaper. Run `zcode-beautify serve --detach`, then `refresh_theme`, to get motion.";
+        : "serve is not running: the poster frame is applied as a static wallpaper. Run `" + serviceName() + " serve --detach`, then `refresh_theme`, to get motion.";
       return {
         content: [{
           type: "text",
@@ -744,7 +759,9 @@ server.registerTool(
       if (cliJs) spawnServeDetached(r.apiPort, cliJs);
       const lines = ["Experimental CDP injection ENABLED (consent recorded in the plugin config)."];
       const report = r.launchers;
-      if (!report || report.error) {
+      if (APP === "Codex") {
+        lines.push("Shortcuts are unchanged. Save work, quit the desktop client and run codex-beautify launch to open the local debugging port.");
+      } else if (!report || report.error) {
         lines.push(`Launch entries could not be updated: ${report?.error ?? "unknown error"}`);
       } else {
         const updated = report.fixes.filter((f) => f.status === "updated");
@@ -752,7 +769,7 @@ server.registerTool(
         for (const f of updated) lines.push(`  ${f.path}`);
       }
       lines.push(
-        "If the client is running without the debug port, fully quit it (including any tray icon) and start it again from a shortcut — the service starts on its own. Then `refresh_theme` applies the stored look.",
+        "Use `refresh_theme` once the desktop client is running with the debug port.",
         "Security: the CDP port binds 127.0.0.1 but is unauthenticated — any local process can attach to the renderer. `disable_experimental` rolls everything back."
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
@@ -793,7 +810,7 @@ server.registerTool(
       }
       lines.push("Experimental mode disabled — no service start, no launch-entry self-heal.");
       const report = r.launchers;
-      if (report) {
+      if (report?.supported) {
         if (report.error) {
           lines.push(`Launch entries could not be cleaned: ${report.error}`);
         } else {

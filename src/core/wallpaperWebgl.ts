@@ -157,6 +157,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
         totalRttMs: fx.totalRttMs,
         initMs: fx.initMs,
         steps: fx.steps,
+        frames: fx.frame,
         drops: fx.drops,
         debug: !!(fx.cfg && fx.cfg.debug)
       }
@@ -495,9 +496,10 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
   }
 
   function drawFrame(allowUpload, forceUpload, uploadKey){
-    if (!gl || !video) return false;
+    if (!gl || !video || st.suspended || !isVisible()) return false;
     // Video dimensions change on source switch: invalidate the cached layout.
-    if (video.videoWidth !== st.srcW || video.videoHeight !== st.srcH) st.layoutDirty = true;
+    var sourceResized = video.videoWidth !== st.srcW || video.videoHeight !== st.srcH;
+    if (sourceResized) st.layoutDirty = true;
     var L = st.layout;
     if (st.layoutDirty || !L) {
       L = computeLayout();
@@ -507,7 +509,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     }
     if (!texSrc) return false;
     if (!st.fboOk) { fail('fbo-incomplete'); return false; }
-    if (allowUpload && !upload(!!forceUpload, uploadKey)) return false;
+    if ((allowUpload || sourceResized) && !upload(!!forceUpload, uploadKey)) return false;
     try {
       var s = st.srcW / st.srcH;
       var d = st.workW / st.workH;
@@ -600,6 +602,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     steps: 0,
     drops: 0,
     dirty: false,
+    nextDeadline: 0,
     acc: 0,
     lastTick: 0,
     running: false,
@@ -619,7 +622,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
   };
 
   function fxCanRun(){
-    return !!(fx.cfg && fx.wants && st.active && st.allow && !fx.failLock && gl);
+    return !!(fx.cfg && fx.wants && st.active && st.allow && !st.suspended && isVisible() && !fx.failLock && gl);
   }
 
   // A dedicated transparent canvas above the video canvas: a particle update
@@ -1013,7 +1016,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
       fx.status = 'ready';
       fx.ready = true;
       fxBindPointer(true);
-      if (!fxInitParticleGL()) return;
+      if (st.active && !st.suspended && isVisible() && !fxInitParticleGL()) return;
       // Draw the initial particle state immediately when the worker sends one.
       fx.dirty = true;
       if (st.active && !st.suspended) fxSetRunning(true);
@@ -1023,7 +1026,9 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (m.type === 'step') {
       fx.pending = false;
       if (m.buffer) {
-        try { fxUploadParticles(new Float32Array(m.buffer), m.count | 0); } catch (e) {}
+        if (fx.running && !st.suspended && isVisible()) {
+          try { fxUploadParticles(new Float32Array(m.buffer), m.count | 0); } catch (error) {}
+        }
         try { fx.worker.postMessage({ type: 'recycle', buffer: m.buffer }, [m.buffer]); } catch (e) {}
       }
       fx.steps++;
@@ -1103,7 +1108,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (wp) wp.classList.add(CLASS_ON);
     if (cv) cv.style.display = 'block';
     st.active = true;
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     st.lastRvfcAt = now();
     st.pumpMode = false;
     st.lastFrameIndex = -1;
@@ -1134,12 +1139,16 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
   // FPS cap with accumulated deadlines: skipped periods are dropped, never
   // replayed ("跳过过期周期，不追帧"). Shared by the video-frame callback and
   // the rAF pump so the two paths cannot double-draw one slot.
-  function paceAllowed(t){
+  function paceAllowed(timestamp, clock){
     if (!(st.maxFps > 0)) return true;
     var period = 1000 / st.maxFps;
-    if (!st.nextDeadline) st.nextDeadline = t;
-    if (t + 0.5 < st.nextDeadline) { st.skipped++; return false; }
-    while (st.nextDeadline <= t) st.nextDeadline += period;
+    var deadline = clock.nextDeadline || timestamp;
+    var elapsed = timestamp + 0.5 - deadline;
+    if (elapsed < 0) {
+      if (clock === st) st.skipped++;
+      return false;
+    }
+    clock.nextDeadline = deadline + (Math.floor(elapsed / period) + 1) * period;
     return true;
   }
 
@@ -1154,7 +1163,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (meta && typeof meta.mediaTime === 'number') st.lastFrameIndex = frameIndex(meta.mediaTime);
     else st.lastFrameIndex = frameIndex();
     var t = typeof ts === 'number' && ts > 0 ? ts : now();
-    if (!paceAllowed(t)) return;
+    if (!paceAllowed(t, st)) return;
     drawFrame(true, true);
   }
 
@@ -1180,44 +1189,39 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
       // decoder's own frame counter over ~1s. A single callback interval is not
       // enough: a 30 fps clip legitimately gaps 33ms and must not be mistaken
       // for a starved 60 fps clip (that misread doubled uploads).
-      var q = null;
-      try { q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (e) {}
-      if (q && typeof q.totalVideoFrames === 'number') {
-        if (!st.fpsSampleAt) {
-          st.fpsSampleAt = t;
-          st.fpsSampleFrames = q.totalVideoFrames;
-          st.fpsSampleCb = 0;
-        } else if (t - st.fpsSampleAt >= 1000) {
-          var dt = (t - st.fpsSampleAt) / 1000;
-          var decodedFps = (q.totalVideoFrames - st.fpsSampleFrames) / dt;
-          var cbFps = st.fpsSampleCb / dt;
-          if (!st.pumpMode && st.periodLearned && decodedFps > 5 && cbFps < decodedFps * 0.85) {
+      if (!st.pumpMode && (!st.fpsSampleAt || t - st.fpsSampleAt >= 1000)) {
+        var quality = null;
+        try { quality = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (error) {}
+        var decoded = quality && typeof quality.totalVideoFrames === 'number' ? quality.totalVideoFrames : -1;
+        if (st.fpsSampleAt && st.fpsSampleFrames >= 0 && decoded >= 0 && st.periodLearned) {
+          var seconds = (t - st.fpsSampleAt) / 1000;
+          var decodedFps = (decoded - st.fpsSampleFrames) / seconds;
+          var cbFps = st.fpsSampleCb / seconds;
+          if (decodedFps > 5 && cbFps < decodedFps * 0.85) {
             st.pumpMode = true;
-            // Without a media-time estimate fall back to the decoder rate.
-            if (!st.periodLearned && decodedFps > 5 && decodedFps < 240) st.framePeriod = 1 / decodedFps;
             if (rvfc && typeof v.cancelVideoFrameCallback === 'function') {
               try { v.cancelVideoFrameCallback(rvfc); } catch (e) {}
             }
             rvfc = 0;
           }
-          st.fpsSampleAt = t;
-          st.fpsSampleFrames = q.totalVideoFrames;
-          st.fpsSampleCb = 0;
         }
+        st.fpsSampleAt = t;
+        st.fpsSampleFrames = decoded;
+        st.fpsSampleCb = 0;
       }
       if (st.pumpMode) {
         var idx = frameIndex();
         // Seek / loop wrap moves the index backwards: a new frame is on screen.
         if (idx < st.lastFrameIndex) st.lastFrameIndex = -1;
         // Monotonic media-frame index: never upload the same frame twice.
-        if (paceAllowed(t) && idx > st.lastFrameIndex) {
+        if (idx > st.lastFrameIndex && paceAllowed(t, st)) {
           if (drawFrame(true, false)) st.lastFrameIndex = idx;
         }
       }
     }
     // Particle updates share this one scheduling loop: a new worker result
     // redraws the canvas WITHOUT re-uploading the video texture.
-    if (fx.dirty && st.active && !st.suspended && isVisible() && paceAllowed(t)) {
+    if (fx.dirty && fx.renderCount && st.active && !st.suspended && isVisible() && paceAllowed(t, fx)) {
       fx.dirty = false;
       drawParticles();
     }
@@ -1228,8 +1232,17 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     pumpId = requestAnimationFrame(pump);
   }
 
+  function redrawLayout(){
+    if (tornDown || !st.active || st.suspended || !isVisible() || !video) return;
+    if (Math.max(1, window.devicePixelRatio || 1) !== st.dpr) {
+      measureLayer();
+      st.layoutDirty = true;
+    }
+    if (st.layoutDirty || (video.readyState >= 2 && (video.videoWidth !== st.srcW || video.videoHeight !== st.srcH))) drawFrame(false);
+  }
+
   function watchdog(){
-    if (tornDown || !st.active) return;
+    if (tornDown || !st.active || st.suspended || !isVisible()) return;
     // Low-frequency draw-rate summary (1 s window); diagnostics stay cheap.
     var tn = now();
     if (!st.fpsAt) { st.fpsAt = tn; st.fpsFrames = st.frames; }
@@ -1239,12 +1252,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
       st.fpsFrames = st.frames;
     }
     // DPR change (drag to another monitor) may not fire ResizeObserver.
-    if (video && Math.max(1, window.devicePixelRatio || 1) !== st.dpr) {
-      measureLayer();
-      st.layoutDirty = true;
-      drawFrame(false);
-    }
-    if (!isVisible() || st.suspended) return;
+    redrawLayout();
     var v = video;
     if (!v || v.paused || v.readyState < 2) return;
     // Media clock advancing + no output for 2s = frozen pipeline. Hidden
@@ -1299,7 +1307,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (style) style.remove();
     st.active = false;
     st.lastUploadKey = "";
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     // GL-dependent caches die with the context; the next initGL rebuilds them.
     st.layout = null;
     st.layoutDirty = true;
@@ -1385,12 +1393,10 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (!wp || typeof ResizeObserver !== 'function') return;
     ro = new ResizeObserver(function(){
       measureLayer();
-      st.layoutDirty = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (!st.layoutDirty || rafId || st.suspended || !isVisible()) return;
       rafId = requestAnimationFrame(function(){
         rafId = 0;
-        if (!st.active || tornDown) return;
-        drawFrame(false);
+        redrawLayout();
       });
     });
     try { ro.observe(wp); } catch (e) {}
@@ -1451,7 +1457,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (st.failure && FAIL_CODES[st.failure.code]) { if (st.active) restoreNative(st.failure.code); return; }
     if (!isVisible()) { suspend(); return; }
     st.suspended = false;
-    if (st.active) { schedule(); return; }
+    if (st.active) { redrawLayout(); schedule(); return; }
     start();
   }
 
@@ -1459,21 +1465,27 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (tornDown) return;
     st.suspended = true;
     cancelSchedule();
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     fxSetRunning(false);
   }
 
   function resume(){
-    if (tornDown) return;
+    if (tornDown || !isVisible()) return;
+    if (st.suspended && st.active) {
+      measureLayer();
+      st.lastGoodDraw = now();
+    }
     st.suspended = false;
     // A fresh visible period starts in rVFC mode again (the pump may have
     // taken over while the surface was covered).
-    st.pumpMode = false;
-    st.lastRvfcAt = now();
-    st.lastFrameIndex = -1;
-    st.periodLearned = false;
-    st.fpsSampleAt = 0;
-    st.fpsSampleCb = 0;
+    if (st.pumpMode || !pumpId) {
+      st.pumpMode = false;
+      st.lastRvfcAt = now();
+      st.lastFrameIndex = -1;
+      st.periodLearned = false;
+      st.fpsSampleAt = 0;
+      st.fpsSampleCb = 0;
+    }
     sync();
     if (st.active) { schedule(); startPump(); fxMaybeStart(); fxSetRunning(true); }
   }
@@ -1507,7 +1519,10 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     st.allow = cfg.allow === true;
     st.blockCode = typeof cfg.code === 'string' ? cfg.code : '';
     if (cfg.scale === 1 || cfg.scale === 0.75 || cfg.scale === 0.5) st.scale = cfg.scale;
-    if (cfg.maxFps === 0 || cfg.maxFps === 60 || cfg.maxFps === 30 || cfg.maxFps === 24) st.maxFps = cfg.maxFps;
+    if (cfg.maxFps !== st.maxFps && (cfg.maxFps === 0 || cfg.maxFps === 60 || cfg.maxFps === 30 || cfg.maxFps === 24)) {
+      st.maxFps = cfg.maxFps;
+      st.nextDeadline = fx.nextDeadline = 0;
+    }
     if (typeof cfg.blurPx === 'number' && cfg.blurPx >= 0) st.blurPx = cfg.blurPx;
     if (cfg.fit === 'cover' || cfg.fit === 'contain') st.fit = cfg.fit;
     if (prevScale !== st.scale || prevBlur !== st.blurPx || prevFit !== st.fit) st.layoutDirty = true;
@@ -1531,7 +1546,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
     if (st.active) {
       // Live parameter changes (blur slider, precision, fps) reuse the last
       // uploaded frame — a redraw, never a new decode or upload.
-      drawFrame(false);
+      redrawLayout();
       return;
     }
     sync();

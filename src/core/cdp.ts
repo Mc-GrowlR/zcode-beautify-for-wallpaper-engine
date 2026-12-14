@@ -29,20 +29,44 @@ export class CdpError extends Error {}
 export async function listTargets(port: number, host = "127.0.0.1"): Promise<CdpTarget[]> {
   let res: Response;
   try {
-    res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(3000) });
-  } catch {
+    res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: "error" });
+  } catch (cause) {
     const app = target();
     throw new CdpError(
-      `Cannot reach CDP at ${host}:${port} — is ${app.appName} running with --remote-debugging-port=${port}?`
+      `Cannot reach CDP at ${host}:${port} — is ${app.appName} running with --remote-debugging-port=${port}?`, { cause }
     );
   }
   if (!res.ok) throw new CdpError(`CDP /json/list returned HTTP ${res.status}`);
-  return (await res.json()) as CdpTarget[];
+  const list = await res.json() as CdpTarget[];
+  if (target().id !== "codex") return list;
+  return list.filter(candidate => {
+    try {
+      const ws = new URL(candidate.webSocketDebuggerUrl ?? "");
+      return ws.protocol === "ws:" && ["127.0.0.1","localhost","[::1]"].includes(ws.hostname)
+        && Number(ws.port) === port && ws.pathname.startsWith("/devtools/page/");
+    } catch { return false; }
+  });
+}
+
+export function isCodexRendererUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.port || url.searchParams.has("detachedWindow") ||
+        url.searchParams.get("windowType") === "detached-window") return false;
+    if (url.protocol === "app:") return url.host === "-" && ["/", "/index.html"].includes(url.pathname);
+    return url.protocol === "file:" && !url.host && url.pathname.endsWith("/webview/index.html");
+  } catch { return false; }
+}
+
+export function forRenderer(source: string): string {
+  if (target().id !== "codex") return source;
+  return "if (window.top === window && (" + isCodexRendererUrl.toString() + ")(location.href)) {\n" + source + "\n}";
 }
 
 /** The main chat window renderer; excludes helper pages and overlay panels. */
 export function pickRendererTargets(targets: CdpTarget[], app: AppTarget = target()): CdpTarget[] {
   const pages = targets.filter((t) => t.type === "page" && t.webSocketDebuggerUrl);
+  if (app.id === "codex") return pages.filter(page => isCodexRendererUrl(page.url));
   const main = pages.filter(
     (t) =>
       app.rendererUrlIncludes.some((frag) => t.url.includes(frag)) ||
@@ -189,7 +213,7 @@ export interface InjectionPayload {
   /** False when the client has no chat-area extras wired (non-ZCode targets). */
   chatUi?: boolean;
   /** Startup-screen probe flavour; defaults to zcode's body-class check. */
-  startupProbe?: "zcode-body-class" | "workbuddy-skeleton";
+  startupProbe?: "zcode-body-class" | "workbuddy-skeleton" | "codex-skeleton";
   /**
    * 会话概览悬停卡 data source: serve's /api/session-preview URL incl. the
    * per-start token. Empty/absent = feature off (no listeners mounted).
@@ -227,7 +251,7 @@ export async function injectIntoTarget(
   try {
     await conn.send("Page.enable");
     await conn.send("Runtime.enable");
-    const bootstrap = buildBootstrapScript(payload);
+    const bootstrap = forRenderer(buildBootstrapScript(payload));
     await conn.send("Page.addScriptToEvaluateOnNewDocument", { source: bootstrap });
     // Runtime.evaluate does NOT reject when the script throws — surface it or
     // a broken bootstrap (e.g. a fast path hitting a late-initialized var)
@@ -246,9 +270,27 @@ export async function injectIntoTarget(
   }
 }
 
-export function buildBootstrapScript(payload: InjectionPayload): string {
+export function bubbleSelectors() {
+  return target().id === "codex"
+    ? { bubble: "[data-user-message-bubble]", bubbleRow: ":is(div,section):has(> [data-user-message-bubble])" }
+    : { bubble: BUBBLE_SELECTOR_REAL, bubbleRow: BUBBLE_ROW_SELECTOR_REAL };
+}
+
+export function buildBootstrapScript(payload: InjectionPayload, snapshotMode = false): string {
+  const codex = target().id === "codex";
+  const { bubble, bubbleRow } = bubbleSelectors();
+  const activity = codex
+    ? '[role="status"][data-shimmer-visibility-root] > [data-activity-icon-slot]'
+    : '[data-chat-loading-icon="true"]';
   const marker = payload.marker ?? "zcode-beautify";
-  const videoSrc = payload.videoSrc ?? "";
+  const field = (key: keyof InjectionPayload, fallback: unknown, nested = false) => {
+    if (snapshotMode) {
+      const value = `(snapshot.${key} ?? ${JSON.stringify(fallback)})`;
+      return nested ? `JSON.stringify(${value})` : value;
+    }
+    const value = JSON.stringify(payload[key] ?? fallback);
+    return nested ? JSON.stringify(value) : value;
+  };
   return `(function(){
   var MARKER = ${JSON.stringify(marker)};
   var ZB_NAV_T0 = (window.performance && performance.now) ? performance.now() : Date.now();
@@ -257,7 +299,7 @@ export function buildBootstrapScript(payload: InjectionPayload): string {
   // repaint the wallpaper/theme from a previous generation's baked payload.
   // A live serve clears the marker before injecting again.
   try { if (localStorage.getItem(MARKER + ':disabled') === '1') return; } catch (e) {}
-  var STARTUP_CLEAN = ${JSON.stringify(payload.startupClean !== false)};
+  var STARTUP_CLEAN = ${field("startupClean", true)};
   var CHAT_UI = ${JSON.stringify(payload.chatUi !== false)};
   var PROBE = ${JSON.stringify(payload.startupProbe ?? "zcode-body-class")};
   // The startup screen phase covers the window with loading art — a wallpaper
@@ -281,17 +323,18 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
         (getComputedStyle(document.documentElement).getPropertyValue('--color-primary') || '').trim();
     } catch (e) {}
   }
-  var VIDEO_SRC = ${JSON.stringify(videoSrc)};
-  var POSTER_SRC = ${JSON.stringify(payload.posterSrc ?? "")};
-  var WP_IMG = ${JSON.stringify(payload.wallpaperDataUri ?? "")};
-  var VOL = Math.max(0, Math.min(100, Math.round(${JSON.stringify(payload.videoVolume ?? 0)})));
-  var CHAT = ${JSON.stringify(JSON.stringify(payload.chatLook ?? { chatDim: 0, maskTop: 0, maskBottom: 0, frost: 0, widthCapRem: 0, widthInsetRem: 0, perfSmooth: 0, hideElapsedDecimal: 0, dragResize: 0, composerFade: 0, sessionHover: 0, sessionHoverSide: 1, sessionHoverMax: 10, titleCites: 1 }))};
+  var VIDEO_SRC = ${field("videoSrc", "")};
+  var POSTER_SRC = ${field("posterSrc", "")};
+  var WP_IMG = ${field("wallpaperDataUri", "")};
+  var VOL = Math.max(0, Math.min(100, Math.round(${field("videoVolume", 0)})));
+  var CHAT = ${field("chatLook", { chatDim: 0, maskTop: 0, maskBottom: 0, frost: 0, widthCapRem: 0, widthInsetRem: 0, perfSmooth: 0, hideElapsedDecimal: 0, dragResize: 0, composerFade: 0, sessionHover: 0, sessionHoverSide: 1, sessionHoverMax: 10, titleCites: 1 }, true)};
   // Width changes can take the chat-only fast path, so its handlers need
   // their selectors and drag constants before any early return.
-  var CHAT_LOOK_VER = '5';
+  var CHAT_LOOK_VER = '6';
   var chatChanged = window.__zcodeBeautify.chatKey !== CHAT
     || window.__zcodeBeautify.chatStamp !== CHAT_LOOK_VER;
-  var V4_TIMELINE = '[data-v4-timeline-scroll]';
+  var CODEX_DESKTOP = ${codex};
+  var V4_TIMELINE = CODEX_DESKTOP ? '.thread-scroll-container' : '[data-v4-timeline-scroll]';
   var LEGACY_COLUMNS = '[class*="conversation:max-w-4xl"],[class*="conversation:max-w-6xl"]';
   // 3.x has the same data attributes, but its populated columns use the
   // responsive 4xl/6xl classes. Keep those columns on the legacy rules.
@@ -310,14 +353,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // reading the FRESHEST endpoint; PREV_API additionally feeds the final
   // identity check so a token rotation re-runs the full apply (same
   // semantics as a wallpaper URL rotation re-running the transition).
-  var PREVIEW_API = ${JSON.stringify(payload.previewApi ?? "")};
+  var PREVIEW_API = ${field("previewApi", "")};
   var PREV_API = window.__zcodeBeautify.previewApi;
   window.__zcodeBeautify.previewApi = PREVIEW_API;
   // 标题 goal 标记: goal sessions get a generated title without the /goal
   // command; this endpoint (token included) maps session ids → goal status so
   // the title engine can put the chip back. Refreshed by every eval (same
   // stale-closure defense as previewApi).
-  var GOAL_API = ${JSON.stringify(payload.goalApi ?? "")};
+  var GOAL_API = ${field("goalApi", "")};
   var PREV_GOAL_API = window.__zcodeBeautify.goalApi || '';
   window.__zcodeBeautify.goalApi = GOAL_API;
 
@@ -327,10 +370,10 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // decoder, volume, loop and progress); it never creates a second one. Any
   // failure restores the native picture first and releases GL afterwards.
 ${buildWallpaperRenderEngine(marker)}
-  var RENDER_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperRender ?? null))};
+  var RENDER_JSON = ${field("wallpaperRender", null, true)};
   var RENDER_CFG = null;
   try { RENDER_CFG = JSON.parse(RENDER_JSON); } catch (e) { RENDER_CFG = null; }
-  var EFFECTS_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperEffects ?? null))};
+  var EFFECTS_JSON = ${field("wallpaperEffects", null, true)};
   var EFFECTS_CFG = null;
   try { EFFECTS_CFG = JSON.parse(EFFECTS_JSON); } catch (e) { EFFECTS_CFG = null; }
   if (RENDER_CFG) RENDER_CFG.effects = EFFECTS_CFG;
@@ -493,14 +536,14 @@ ${buildWallpaperRenderEngine(marker)}
   };
   zbInstallLifecycle();
 
-  var BUBBLE = ${JSON.stringify(JSON.stringify(payload.bubbleLook ?? { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }))};
-  var SPIN = ${JSON.stringify(JSON.stringify(payload.spinnerLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
-  var LOAD = ${JSON.stringify(JSON.stringify(payload.chatLoadLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
+  var BUBBLE = ${field("bubbleLook", { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }, true)};
+  var SPIN = ${field("spinnerLook", { mode: "default", image: "", spin: true, size: 16 }, true)};
+  var LOAD = ${field("chatLoadLook", { mode: "default", image: "", spin: true, size: 16 }, true)};
   // 会话列表分页 (sidebar list paging): {initial, step, collapse, showTotal,
   // collapseAll} — initial 0 = the stock 5/+5 paging with no collapse control;
   // showTotal 1 renders a 还有 N 条 indicator after 显示更多; collapseAll 0
   // makes 收起 step back by the step size per click instead of one shot.
-  var LIST = ${JSON.stringify(JSON.stringify(payload.listPaging ?? { initial: 0, step: 0, collapse: 0, showTotal: 0, collapseAll: 0 }))};
+  var LIST = ${field("listPaging", { initial: 0, step: 0, collapse: 0, showTotal: 0, collapseAll: 0 }, true)};
   // Generation stamp: the BUILD version of the paging engine. Older
   // generations (their addScriptToEvaluateOnNewDocument registrations outlive
   // the serve restart that shipped fixed code) leave identical css/chat/list
@@ -516,8 +559,8 @@ ${buildWallpaperRenderEngine(marker)}
   // this function body, and var initializers down below would still be
   // undefined at that point (undefined[preset] throws and kills the whole
   // bootstrap silently).
-  var BUB = '[data-v4-user-input-bubble]';
-  var BUB_ROW = '[class~="group/user-row"]';
+  var BUB = ${JSON.stringify(bubble)};
+  var BUB_ROW = ${JSON.stringify(bubbleRow)};
   // 会话概览悬停卡 state — initialized HERE, above the fast paths, for the
   // same reason as BUB/RECIPES below: applyChatLook (→ zbHoverApply, which
   // binds listeners closing over these) is reachable from the volume/chat
@@ -555,7 +598,7 @@ ${buildWallpaperRenderEngine(marker)}
   // stamp the newest eval would keep that stale closure (which, e.g., knows
   // nothing about goal markers and restores plain titles). Bump whenever the
   // title engine's behavior changes.
-  var TC_VER = '5';
+  var TC_VER = '6';
   var TC_SEL = '[data-task-title-copy]';
   var TC_SRC_CLS = 'zb-tc-src';
   var TC_VIEW_CLS = 'zb-tc-view';
@@ -653,164 +696,39 @@ ${buildWallpaperRenderEngine(marker)}
   // Recipes + custom CSS are baked serve-side from core/bubbleRecipes.ts so
   // this table and the panel preview share one source of truth. The custom
   // CSS arrives already sanitized and rewritten to the real selectors.
-  var RECIPES = ${JSON.stringify(bubbleRecipes(BUBBLE_SELECTOR_REAL))};
-  var CUSTOM_CSS = ${JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL))};
+  var RECIPES = ${JSON.stringify(bubbleRecipes(bubble))};
+  var CUSTOM_CSS = ${snapshotMode ? "snapshot.customCss" : JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", bubble, bubbleRow))};
   // Prism 主题 engine: booted BEFORE the fast paths. Motion/follow-model/
   // ripple/caret options live only in this script (not in the CSS text), so a
   // changes-only push would otherwise be swallowed by the identity guards and
   // never reach the renderer. It tears the previous generation down first.
-${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
-  // Volume-only fast path: changing just the audio must not rebuild the
-  // video (instant switch would retire + re-create the decoder). VOL must be
-  // declared ABOVE this block — it used to sit below the fast path, which
-  // therefore read undefined, unmuted the video and wrote NaN volume (the
-  // serve-side volume re-evaluate fallback was masking exactly this).
-  if (VIDEO_SRC && VOL !== (window.__zcodeBeautify.vol ?? 0)
-      && window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.listStamp === LIST_VER) {
-    var liveVid = document.getElementById(MARKER + '-video');
-    if (liveVid) {
-      liveVid.muted = VOL === 0;
-      liveVid.volume = VOL / 100;
-      // Visibility-aware: a volume push must not wake a parked decoder in a
-      // hidden/minimized window (the lifecycle controller owns playback).
-      zbSyncPlayback();
+${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM, snapshotMode)}
+  var state = window.__zcodeBeautify;
+  var CSS_TEXT = ${field("css", "")};
+  var FIT = ${field("fit", "cover")};
+  var KB_ON = ${field("kenBurns", false)} && !VIDEO_SRC;
+  var style = document.getElementById(MARKER + '-style');
+  if (style && state.cssText === CSS_TEXT && state.videoSrc === VIDEO_SRC && state.wpImg === WP_IMG
+      && state.posterSrc === POSTER_SRC && state.kb === KB_ON && state.fit === FIT) {
+    if (VIDEO_SRC && state.vol !== VOL) {
+      var liveVid = document.getElementById(MARKER + '-video');
+      if (liveVid) {
+        liveVid.muted = VOL === 0;
+        liveVid.volume = VOL / 100;
+        zbSyncPlayback();
+      }
     }
-    window.__zcodeBeautify.vol = VOL;
-    if (chatChanged) {
-      window.__zcodeBeautify.chatKey = CHAT;
-      applyChatLook();
-    }
-    if (window.__zcodeBeautify.bubbleKey !== BUBBLE) {
-      window.__zcodeBeautify.bubbleKey = BUBBLE;
-      applyBubbleLook();
-    }
-    if (window.__zcodeBeautify.spinnerKey !== SPIN) {
-      window.__zcodeBeautify.spinnerKey = SPIN;
-      applySpinnerLook();
-    }
-    if (window.__zcodeBeautify.loadKey !== LOAD) {
-      window.__zcodeBeautify.loadKey = LOAD;
-      applyLoadLook();
-    }
-    if (window.__zcodeBeautify.listKey !== LIST) {
-      window.__zcodeBeautify.listKey = LIST;
-      window.__zcodeBeautify.listStamp = LIST_VER;
-      applyListPaging();
-    }
+    state.vol = VOL;
+    applyUiChanges(false);
     return;
   }
-
-  // Chat-look fast path: the zone masks are standalone CSS-var layers, so a
-  // slider drag must not replay the wallpaper transition. When ONLY the chat
-  // look changed (wallpaper state identical + style element alive), apply it
-  // and bail before any wallpaper work.
-  if (chatChanged) {
-    var chatOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.chatKey = CHAT;
-    applyChatLook();
-    if (chatOnly) return;
-  }
-
-  // Bubble-look fast path (same shape as chat): the bubble rules live in
-  // their own style element driven by --zb-bubble-* vars, so preset/slider
-  // tweaks never touch the wallpaper layer.
-  if (window.__zcodeBeautify.bubbleKey !== BUBBLE) {
-    var bubbleOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.bubbleKey = BUBBLE;
-    applyBubbleLook();
-    if (bubbleOnly) return;
-  }
-
-  // Spinner-look fast path: the running-indicator rules live in their own
-  // style element, so swapping the sidebar spinner image never replays the
-  // wallpaper transition either. bubbleOnly above already refuses to bail
-  // while the spinner changed, so a combined push lands both.
-  if (window.__zcodeBeautify.spinnerKey !== SPIN) {
-    var spinnerOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.spinnerKey = SPIN;
-    applySpinnerLook();
-    if (spinnerOnly) return;
-  }
-
-  // Chat-load fast path (会话底部加载图标): same shape as the spinner — its
-  // rules live in their own style element, swapping the icon must not replay
-  // the wallpaper transition.
-  if (window.__zcodeBeautify.loadKey !== LOAD) {
-    var loadOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.loadKey = LOAD;
-    applyLoadLook();
-    if (loadOnly) return;
-  }
-
-  // List-paging fast path (会话列表分页): the paging state machine lives in
-  // its own observer + per-container attrs, so re-counting rows must not
-  // replay the wallpaper transition either.
-  if (window.__zcodeBeautify.listKey !== LIST) {
-    var listOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.listKey = LIST;
-    window.__zcodeBeautify.listStamp = LIST_VER;
-    applyListPaging();
-    if (listOnly) return;
-  }
-
-  // State alone is not proof the DOM work succeeded: an earlier run may have
-  // died halfway (e.g. aborted mid-transition) leaving state set but no style
-  // element — without the element check every later injection would silently
-  // no-op and the page would never heal. kb participates too: toggling Ken
-  // Burns alone changes no CSS, and without it the toggle would early-return
-  // before applyKb ever runs.
-  if (window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)} && window.__zcodeBeautify.videoSrc === VIDEO_SRC && window.__zcodeBeautify.wpImg === WP_IMG && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))} && window.__zcodeBeautify.vol === VOL && window.__zcodeBeautify.chatKey === CHAT && window.__zcodeBeautify.bubbleKey === BUBBLE && window.__zcodeBeautify.spinnerKey === SPIN && window.__zcodeBeautify.loadKey === LOAD && window.__zcodeBeautify.listKey === LIST && window.__zcodeBeautify.listStamp === LIST_VER && PREV_API === PREVIEW_API && PREV_GOAL_API === GOAL_API && document.getElementById(MARKER + '-style')) return;
-  window.__zcodeBeautify.cssText = ${JSON.stringify(payload.css)};
-  window.__zcodeBeautify.videoSrc = VIDEO_SRC;
-  window.__zcodeBeautify.wpImg = WP_IMG;
-  window.__zcodeBeautify.kb = ${JSON.stringify(Boolean(payload.kenBurns))};
-  window.__zcodeBeautify.vol = VOL;
-
-  var style = document.getElementById(MARKER + '-style');
+  state.videoSrc = VIDEO_SRC;
+  state.wpImg = WP_IMG;
+  state.posterSrc = POSTER_SRC;
+  state.kb = KB_ON;
+  state.fit = FIT;
+  state.vol = VOL;
+  state.cssText = null;
   if (!style) {
     style = document.createElement('style');
     style.id = MARKER + '-style';
@@ -821,7 +739,6 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // When a transition plays, the swap is deferred to the promote step; instant
   // switches apply it right away. Base wallpaper rules are identical between
   // injections, so holding the old content for one transition is safe.
-  var CSS_TEXT = ${JSON.stringify(payload.css)};
   var cssDeferred = false;
 
   // --- wallpaper application with transition effect --------------------------
@@ -834,9 +751,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // change from a blank state apply instantly. The overlay is a plain child
   // of the wallpaper layer, so the ::after dim mask keeps painting above it.
   var wp = document.getElementById(MARKER + '-wallpaper');
-  var HAS_NEW = ${JSON.stringify(Boolean(payload.wallpaperDataUri))} || VIDEO_SRC;
-  var TRANSITION = ${JSON.stringify(payload.transition ?? "fade")};
-  var KB_ON = ${JSON.stringify(Boolean(payload.kenBurns))} && !VIDEO_SRC;
+  var HAS_NEW = !!WP_IMG || VIDEO_SRC;
+  var TRANSITION = ${field("transition", "fade")};
   /** Ken Burns breathing on the settled wallpaper layer (image only): the
    *  running animation's transform outranks the stylesheet's static scale,
    *  and the payload only arms it when blur is off, so the two never fight.
@@ -1017,7 +933,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         if (POSTER_SRC) {
           nv.addEventListener('error', function() {
             var W = document.getElementById(MARKER + '-wallpaper');
-            if (W) W.style.backgroundImage = 'url(' + ${JSON.stringify(JSON.stringify(payload.posterSrc ?? ""))} + ')';
+            if (W) W.style.backgroundImage = 'url(' + JSON.stringify(POSTER_SRC) + ')';
           });
         }
         nv.load();
@@ -1032,10 +948,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
           applyKb(false);
         }
       }
-    } else if (${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+    } else if (WP_IMG) {
       if (!animate) retireVideo(document.getElementById(MARKER + '-video'));
       if (!holder) holder = wp; // instant image switch paints the main layer directly
-      holder.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
+      holder.style.backgroundImage = 'url(' + WP_IMG + ')';
     }
 
     if (animate) {
@@ -1131,15 +1047,14 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // according to the live element + real visibility (also covers reuseVid).
   zbSyncPlayback();
 
-  var FIT = ${JSON.stringify(payload.fit ?? "cover")};
   var bp = document.getElementById(MARKER + '-backdrop');
-  if (FIT === 'contain' && ${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+  if (FIT === 'contain' && WP_IMG) {
     if (!bp) {
       bp = document.createElement('div');
       bp.id = MARKER + '-backdrop';
       document.documentElement.appendChild(bp);
     }
-    bp.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
+    bp.style.backgroundImage = 'url(' + WP_IMG + ')';
     bp.dataset.on = '1';
   } else if (bp) {
     bp.dataset.on = '0';
@@ -1151,17 +1066,33 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // edge gradient, and an extra darkening behind the conversation column —
   // set as the scroller's own background so messages stay readable above it.
   // All are static composited layers; no per-frame cost.
-  window.__zcodeBeautify.chatKey = CHAT;
-  applyChatLook();
-  window.__zcodeBeautify.bubbleKey = BUBBLE;
-  applyBubbleLook();
-  window.__zcodeBeautify.spinnerKey = SPIN;
-  applySpinnerLook();
-  window.__zcodeBeautify.loadKey = LOAD;
-  applyLoadLook();
-  window.__zcodeBeautify.listKey = LIST;
-  window.__zcodeBeautify.listStamp = LIST_VER;
-  applyListPaging();
+  applyUiChanges(!state.uiReady);
+  state.cssText = CSS_TEXT;
+
+  function applyUiChanges(force) {
+    if (force || chatChanged || PREV_API !== PREVIEW_API || PREV_GOAL_API !== GOAL_API) {
+      applyChatLook();
+      state.chatKey = CHAT;
+    }
+    if (force || state.bubbleKey !== BUBBLE) {
+      applyBubbleLook();
+      state.bubbleKey = BUBBLE;
+    }
+    if (force || state.spinnerKey !== SPIN) {
+      applySpinnerLook();
+      state.spinnerKey = SPIN;
+    }
+    if (force || state.loadKey !== LOAD) {
+      applyLoadLook();
+      state.loadKey = LOAD;
+    }
+    if (force || state.listKey !== LIST || state.listStamp !== LIST_VER) {
+      applyListPaging();
+      state.listKey = LIST;
+      state.listStamp = LIST_VER;
+    }
+    state.uiReady = true;
+  }
 
   function applyChatLook() {
     window.__zcodeBeautify.chatStamp = CHAT_LOOK_VER;
@@ -1346,6 +1277,15 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
           + '.zb-tc>img,.zb-tc>svg{flex:none;display:block;width:16px;height:16px}'
           + '.zb-tc>.zb-tc-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
         : '');
+    if (CODEX_DESKTOP) {
+      var bodyWidth = widthOn ? v4Preset : '48rem';
+      var widths = ':is(.thread-scroll-container, [data-codex-composer-root])';
+      st.textContent +=
+        (masksOn ? '.thread-scroll-container{background-color:rgb(0 0 0 / var(--zb-chat-dim))!important}' : '')
+        + '[data-codex-composer-root] [data-composer-body]{background-color:color-mix(in srgb,rgb(from var(--color-background-composer-surface,Canvas) r g b / 1) calc(100% - var(--zb-composer-fade)*1%),transparent)!important}'
+        + (widthOn || dragOn ? widths + '{--thread-content-max-width:var(--zb-chat-w,' + bodyWidth + ')!important;--thread-body-max-width:var(--thread-content-max-width)!important}'
+          + '.thread-scroll-container [data-turn-key]{max-width:var(--thread-content-max-width)!important;margin-inline:auto!important}' : '');
+    }
     if (masksOn) {
       if (!fr) { fr = document.createElement('div'); fr.id = MARKER + '-frost'; }
       if (!zm) { zm = document.createElement('div'); zm.id = MARKER + '-zonemask'; }
@@ -1380,6 +1320,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     window.__zcodeBeautify.perfOn = perfOn;
     if (perfOn && !window.__zcodeBeautify.perfBound) {
       window.__zcodeBeautify.perfBound = true;
+      window.__zcodeBeautify.perfListener = perfSched;
       window.addEventListener('scroll', perfSched, true);
       window.addEventListener('resize', perfSched);
       var perfMo = new MutationObserver(perfSched);
@@ -1387,6 +1328,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       window.__zcodeBeautify.perfMo = perfMo;
       perfSched();
     } else if (!perfOn) {
+      if (window.__zcodeBeautify.perfListener) {
+        window.removeEventListener('scroll', window.__zcodeBeautify.perfListener, true);
+        window.removeEventListener('resize', window.__zcodeBeautify.perfListener);
+        window.__zcodeBeautify.perfListener = null;
+      }
+      window.__zcodeBeautify.perfBound = false;
       if (window.__zcodeBeautify.perfMo) {
         try { window.__zcodeBeautify.perfMo.disconnect(); } catch (e) {}
         window.__zcodeBeautify.perfMo = null;
@@ -2529,7 +2476,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     var S = window.__zcodeBeautify;
     if (!S || !S.goals) return null;
     var id = zbTcGoalRowId(span);
-    return (id && S.goals[id]) || null;
+    return id && Object.prototype.hasOwnProperty.call(S.goals, id) ? S.goals[id] : null;
   }
   // Only the LEADING command counts as the marker: a title that merely
   // mentions "/goal" later still gets the hook-in front chip.
@@ -2547,24 +2494,35 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   function zbTcGoalRefresh(force) {
     var S = window.__zcodeBeautify;
     if (!S || !GOAL_API || Number(S.tcOn) !== 1) return;
-    if (S.tcGoalBusy) return;
+    if (S.tcGoalBusy) {
+      if (force) S.tcGoalQueued = true;
+      return;
+    }
     var now = Date.now();
     if (!force && S.tcGoalAt && now - S.tcGoalAt < 8000) return;
     S.tcGoalAt = now;
-    S.tcGoalBusy = true;
+    var request = {};
+    S.tcGoalBusy = request;
+    function finishGoalRequest() {
+      if (S.tcGoalBusy !== request) return;
+      S.tcGoalBusy = null;
+      if (S.tcGoalQueued) {
+        S.tcGoalQueued = false;
+        zbTcGoalRefresh(true);
+      }
+    }
     try {
       fetch(GOAL_API, { cache: 'no-store' })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(j) {
-          S.tcGoalBusy = false;
-          if (!j || j.ok !== true || !j.sessions) return;
+          if (S.tcGoalBusy !== request || S.goalApi !== GOAL_API || !j || j.ok !== true || !j.sessions) return;
           var next = j.sessions;
           var changed = JSON.stringify(next) !== JSON.stringify(S.goals || {});
           S.goals = next;
           if (changed) zbTcSweep(document);
         })
-        .catch(function() { S.tcGoalBusy = false; });
-    } catch (e) { S.tcGoalBusy = false; }
+        .then(finishGoalRequest, finishGoalRequest);
+    } catch (e) { finishGoalRequest(); }
   }
   // A freshly created row's goal target lands in ZCode's db a beat after the
   // session row itself; retry once shortly after so the marker is not stuck
@@ -2575,14 +2533,27 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     var id = zbTcGoalRowId(span);
     if (!id) return;
     zbTcGoalRefresh(false);
-    if (S.goals && S.goals[id]) return;
-    if (!S.tcGoalRetry) S.tcGoalRetry = {};
-    if (S.tcGoalRetry[id]) return;
-    S.tcGoalRetry[id] = 1;
-    setTimeout(function() {
-      delete S.tcGoalRetry[id];
-      zbTcGoalRefresh(true);
-    }, 2000);
+    if (S.goals && Object.prototype.hasOwnProperty.call(S.goals, id)) return;
+    if (!S.tcGoalRetry) S.tcGoalRetry = new Map();
+    if (S.tcGoalRetry.has(id)) return;
+    S.tcGoalRetry.set(id, Date.now() + 2000);
+    if (!S.tcGoalRetryTimer) S.tcGoalRetryTimer = setTimeout(zbTcGoalRetryDue, 2000);
+  }
+  function zbTcGoalRetryDue() {
+    var state = window.__zcodeBeautify;
+    if (!state || !state.tcGoalRetry) return;
+    state.tcGoalRetryTimer = null;
+    var now = Date.now();
+    var due = false;
+    for (var entry of state.tcGoalRetry) {
+      if (entry[1] > now) {
+        state.tcGoalRetryTimer = setTimeout(zbTcGoalRetryDue, entry[1] - now);
+        break;
+      }
+      state.tcGoalRetry.delete(entry[0]);
+      due = true;
+    }
+    if (due) zbTcGoalRefresh(true);
   }
   function zbTcGoalStart() {
     var S = window.__zcodeBeautify;
@@ -2592,6 +2563,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   function zbTcGoalStop() {
     var S = window.__zcodeBeautify;
     if (S.tcGoalTimer) { clearInterval(S.tcGoalTimer); S.tcGoalTimer = null; }
+    if (S.tcGoalRetryTimer) clearTimeout(S.tcGoalRetryTimer);
+    S.tcGoalRetryTimer = null;
+    S.tcGoalRetry = null;
+    S.tcGoalBusy = null;
+    S.tcGoalQueued = false;
+    S.tcGoalAt = 0;
   }
   function zbTcFileIcon(name) {
     var img = document.createElement('img');
@@ -2840,7 +2817,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     // Generation handoff (same model as listObs): an observer bound by an
     // older eval keeps firing that generation's closure after a serve
     // restart, so the newest engine must own it.
-    if (!S.tcObs || S.tcObsStamp !== TC_VER) {
+    if (!S.tcObs || S.tcObsStamp !== TC_VER || PREV_GOAL_API !== GOAL_API) {
+      zbTcGoalStop();
       if (S.tcObs) {
         try { S.tcObs.disconnect(); } catch (e3) {}
       }
@@ -2864,7 +2842,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     }, 250);
   }
   function perfApply() {
-    var rows = document.querySelectorAll('.history-message, [class~="group/assistant-turn"]');
+    var rows = document.querySelectorAll(CODEX_DESKTOP
+      ? '.thread-scroll-container [data-turn-key]' : '.history-message, [class~="group/assistant-turn"]');
     if (!rows.length) return;
     // v2 lifecycle (rebuilt after the 6.2.0 "unrendered stretches" bug):
     // the old engine only ever ADDED marks — baked contain-intrinsic-size
@@ -2877,7 +2856,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     //     always sees live layout where it looks;
     //   · marks only bake heights of STATIC rows (finished content), so the
     //     placeholder the virtualizer reads stays the truth.
-    var streaming = !!document.querySelector('[data-testid="chat-loading"]');
+    var streaming = !!document.querySelector(CODEX_DESKTOP
+      ? '[role="status"][data-shimmer-visibility-root]' : '[data-testid="chat-loading"]');
     var vh = window.innerHeight || 800;
     // First read flushes any pending layout once; the rest read cached values.
     for (var i = 0; i < rows.length; i++) {
@@ -3094,7 +3074,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       }
     }
     var holder = scroller && scroller.querySelector(LEGACY_COLUMNS);
-    var legacy = !!holder;
+    if (CODEX_DESKTOP && scroller) holder = scroller.querySelector('[data-turn-key]');
+    var legacy = !CODEX_DESKTOP && !!holder;
     if (!holder && scroller && scroller.matches(V4_TIMELINE)) holder = scroller.querySelector(V4_COLUMNS);
     var container = holder && holder.closest('[class~="@container/conversation"]');
     if (container && container.clientWidth < (legacy ? 864 : V4_WIDTH_BREAKPOINT)) holder = null;
@@ -3104,7 +3085,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     // upper clamp.
     var contentW = 0;
     if (holder && holder.parentElement) {
-      var par = holder.parentElement;
+      var par = CODEX_DESKTOP ? scroller : holder.parentElement;
       var pcs = getComputedStyle(par);
       contentW = par.clientWidth - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.paddingRight) || 0);
       if (!isFinite(contentW) || contentW < 0) contentW = 0;
@@ -3273,6 +3254,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       + ';--zb-bubble-align:' + (B.align === 'left' ? 'flex-start' : 'flex-end') + '}'
       + BUB + '{border-radius:var(--zb-bubble-radius)!important;max-width:var(--zb-bubble-maxw)!important}'
       + BUB_ROW + '{align-items:var(--zb-bubble-align)!important}'
+      + (CODEX_DESKTOP ? BUB + '{align-self:var(--zb-bubble-align)!important;margin-inline:' + (B.align === 'left' ? '0 auto' : 'auto 0') + '!important}' : '')
       + (B.preset === 'custom' ? CUSTOM_CSS : RECIPES[B.preset]);
   }
 
@@ -3372,7 +3354,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       st.id = MARKER + '-load-style';
       (document.head || document.documentElement).appendChild(st);
     }
-    var ICON = '[data-chat-loading-icon="true"]';
+    var ICON = ${JSON.stringify(activity)};
     var size = Math.max(10, Math.min(28, Math.round(L.size || 16)));
     var css = '';
     // Sweep any injected pixel grids from a previous classic run first —
@@ -3445,7 +3427,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // does not carry one yet. Idempotent; called on every applyLoadLook pass and
   // from the rAF-coalesced MutationObserver (React recreates the row per turn).
   function zbLdMount() {
-    var icons = document.querySelectorAll('[data-chat-loading-icon="true"]');
+    var icons = document.querySelectorAll(${JSON.stringify(activity)});
     for (var ii = 0; ii < icons.length; ii++) {
       var host = icons[ii];
       if (host.querySelector('.' + MARKER + '-ld-grid')) continue;
@@ -3784,8 +3766,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // Scene videos are never persisted: the src is a serve URL and the loop
   // file itself would blow the quota.
   try {
-    localStorage.setItem(MARKER + ':css', ${JSON.stringify(payload.css)});
-    localStorage.setItem(MARKER + ':wallpaper', ${JSON.stringify(payload.wallpaperDataUri ?? "")});
+    localStorage.setItem(MARKER + ':css', CSS_TEXT);
+    localStorage.setItem(MARKER + ':wallpaper', WP_IMG);
   } catch (e) {}
   };
   var zbDisabled = function() {
@@ -3965,6 +3947,21 @@ export function buildResetScript(
   try { localStorage.removeItem(${JSON.stringify(marker)} + ':css'); } catch (e) {}
   try { localStorage.removeItem(${JSON.stringify(marker)} + ':wallpaper'); } catch (e) {}
   if (window.__zcodeBeautify) {
+    delete window.__zbThemeRuntime;
+    var perf = window.__zcodeBeautify;
+    if (perf.perfMo) perf.perfMo.disconnect();
+    if (perf.perfTimer) clearTimeout(perf.perfTimer);
+    if (perf.perfListener) {
+      window.removeEventListener('scroll', perf.perfListener, true);
+      window.removeEventListener('resize', perf.perfListener);
+    }
+    perf.perfListener = perf.perfMo = perf.perfTimer = null;
+    perf.perfBound = perf.perfOn = perf.uiReady = false;
+    document.querySelectorAll('[data-zb-cv="1"]').forEach(function(row) {
+      row.style.contentVisibility = '';
+      row.style.containIntrinsicSize = '';
+      row.removeAttribute('data-zb-cv');
+    });
     window.__zcodeBeautify.cssText = null; window.__zcodeBeautify.videoSrc = null;
     window.__zcodeBeautify.wpImg = null; window.__zcodeBeautify.finishFade = null;
     window.__zcodeBeautify.chatKey = null;
@@ -4000,6 +3997,11 @@ export function buildResetScript(
       clearInterval(window.__zcodeBeautify.tcGoalTimer);
       window.__zcodeBeautify.tcGoalTimer = null;
     }
+    if (window.__zcodeBeautify.tcGoalRetryTimer) clearTimeout(window.__zcodeBeautify.tcGoalRetryTimer);
+    window.__zcodeBeautify.tcGoalRetryTimer = null;
+    window.__zcodeBeautify.tcGoalRetry = null;
+    window.__zcodeBeautify.tcGoalBusy = null;
+    window.__zcodeBeautify.tcGoalQueued = false;
     window.__zcodeBeautify.tcObsStamp = null;
     // A startup waiter armed by a previous injection must die with this
     // generation: without this, disabling the plugin while the client is

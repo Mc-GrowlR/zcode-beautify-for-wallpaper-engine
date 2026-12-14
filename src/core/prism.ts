@@ -851,10 +851,9 @@ const MODEL_TONES: Array<[string, string, string]> = [
  * Exposes `window.__zbPrismEngine.frames` (glow rAF counter) so tests can
  * prove the loop stops when motion is off or the window is hidden.
  */
-export function buildPrismEngineScript(prism: PrismConfig): string {
-  const cfg = normalizePrism(prism);
+export function buildPrismEngineScript(prism: PrismConfig, snapshotMode = false): string {
   return `(function(){
-  var CFG = ${JSON.stringify(cfg)};
+  var CFG = ${snapshotMode ? "snapshot.prism" : JSON.stringify(normalizePrism(prism))};
   var G = window.__zbPrismEngine || (window.__zbPrismEngine = {});
   var ROOT = document.documentElement;
   var ATTR = 'data-zb-prism';
@@ -863,6 +862,7 @@ export function buildPrismEngineScript(prism: PrismConfig): string {
 
   G.destroy = function(){
     if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; }
+    if (G.glowObs) { G.glowObs.disconnect(); G.glowObs = null; }
     if (G.modelTimer) { clearInterval(G.modelTimer); G.modelTimer = 0; }
     if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} G.modelObs = null; }
     if (G.htmlObs) { try { G.htmlObs.disconnect(); } catch (e) {} G.htmlObs = null; }
@@ -954,8 +954,10 @@ export function buildPrismEngineScript(prism: PrismConfig): string {
     if (G.trig === trig) return;
     if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} }
     G.trig = trig;
-    G.modelObs = new MutationObserver(function(){ applyAccent(); });
-    G.modelObs.observe(trig, { attributes: true, attributeFilter: ['data-model-current-value','aria-label'] });
+    if (typeof MutationObserver === 'function') {
+      G.modelObs = new MutationObserver(function(){ applyAccent(); });
+      G.modelObs.observe(trig, { attributes: true, attributeFilter: ['data-model-current-value','aria-label'] });
+    }
     applyAccent();
   }
   watchTrigger();
@@ -971,17 +973,22 @@ export function buildPrismEngineScript(prism: PrismConfig): string {
   }
 
   // --- ambient glow drift (the only continuous loop) ------------------------
+  var draftSelector = '[data-session-id="draft"]';
+  var glowDraft = null;
+  var glowEpoch = (window.performance && performance.now) ? performance.now() : Date.now();
+  var customGlow = typeof CUSTOM_CSS === 'string' && /--zb-prism-glow-[xy]/.test(CUSTOM_CSS);
+  if (customGlow && typeof BUBBLE === 'string') {
+    try { customGlow = JSON.parse(BUBBLE).preset === 'custom'; } catch (error) {}
+  }
   function stopGlow(){ if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; } }
   function startGlow(){
-    if (G.raf || reduced() || CFG.motionLevel === 'off' || !CFG.homeGlow || CFG.ambientIntensity === 0) return;
-    if (document.hidden) return;
-    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    if (G.raf || document.hidden || reduced()) return;
     var speed = CFG.motionLevel === 'ultra' ? 0.11 : CFG.motionLevel === 'standard' ? 0.065 : 0.032;
     function step(t){
       if (!G.raf) return;
       if (document.hidden) { G.raf = 0; return; }
       G.frames++;
-      var e = (t - t0) / 1000;
+      var e = (t - glowEpoch) / 1000;
       var x = 50 + Math.sin(e * speed) * 10;
       var y = 5 + Math.cos(e * speed * 0.83) * 6;
       ROOT.style.setProperty('--zb-prism-glow-x', x.toFixed(2) + '%');
@@ -990,16 +997,43 @@ export function buildPrismEngineScript(prism: PrismConfig): string {
     }
     G.raf = requestAnimationFrame(step);
   }
+  function watchDraft(changes){
+    if (glowDraft) {
+      if (glowDraft.isConnected && glowDraft.matches(draftSelector)) return;
+      glowDraft = document.querySelector(draftSelector);
+      if (!glowDraft) stopGlow();
+      return;
+    }
+    for (var change of changes) {
+      if (change.type === 'attributes') {
+        if (change.target.isConnected && change.target.matches(draftSelector)) glowDraft = change.target;
+      } else {
+        for (var added of change.addedNodes) {
+          if (added.nodeType !== 1 || !added.isConnected) continue;
+          glowDraft = added.matches(draftSelector) ? added : added.firstElementChild && added.querySelector(draftSelector);
+          if (glowDraft) break;
+        }
+      }
+      if (glowDraft) { startGlow(); return; }
+    }
+  }
   function syncMotion(){
     ROOT.setAttribute('data-zb-prism-reduced', reduced() ? '1' : '0');
-    stopGlow();
-    startGlow();
+    if (G.glowObs) { G.glowObs.disconnect(); G.glowObs = null; }
+    glowDraft = null;
+    if (document.hidden || reduced() || CFG.motionLevel === 'off' || !CFG.homeGlow || CFG.ambientIntensity === 0 || typeof requestAnimationFrame !== 'function') {
+      stopGlow();
+      return;
+    }
+    if (customGlow || typeof MutationObserver !== 'function') { startGlow(); return; }
+    glowDraft = document.querySelector(draftSelector);
+    G.glowObs = new MutationObserver(watchDraft);
+    G.glowObs.observe(ROOT, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-session-id'] });
+    if (glowDraft) startGlow();
+    else stopGlow();
   }
   syncMotion();
-  on(document, 'visibilitychange', function(){
-    if (document.hidden) stopGlow();
-    else startGlow();
-  });
+  on(document, 'visibilitychange', syncMotion);
   if (mq) {
     G.mq = mq;
     G.mqHandler = function(){ syncMotion(); };

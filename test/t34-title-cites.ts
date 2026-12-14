@@ -383,6 +383,74 @@ doc.body.appendChild(sidebar);
   await sleep(2600); // initial sweep + the 2s unknown-row retry
   check("late goal session gets its marker", chipsOf(lateGoal).length === 1 && chipsOf(lateGoal)[0].querySelector(".zb-tc-t")?.textContent === "goal");
   check("late goal title preserved", (viewOf(lateGoal)?.textContent ?? "").endsWith("新目标"));
+  w2.close();
+}
+
+{
+  const display = new JSDOM("<!doctype html><html><body><aside></aside></body></html>", {
+    url: "http://127.0.0.1/", pretendToBeVisual: true, runScripts: "outside-only",
+  }).window;
+  const sidebar = display.document.querySelector("aside")!;
+  const addTitle = (sessionId: string) => {
+    const title = display.document.createElement("span");
+    title.setAttribute("data-task-title-copy", "original");
+    title.textContent = sessionId;
+    const row = display.document.createElement("li");
+    row.setAttribute("data-testid", `task-item-${sessionId}`);
+    row.appendChild(title);
+    sidebar.appendChild(row);
+    return title;
+  };
+  const titles = Array.from({ length: 32 }, (_unused, index) => addTitle(`sess_batch_${index}`));
+  const repeated = addTitle("sess_batch_0");
+  const inherited = addTitle("constructor");
+  let clock = 10_000;
+  display.Date.now = () => clock;
+  let nextId = 0;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  display.setTimeout = (callback: TimerHandler, delay = 0) => {
+    if (typeof callback !== "function") throw new Error("unexpected string timer");
+    timers.set(++nextId, { at: clock + delay, run: () => callback() });
+    return nextId;
+  };
+  display.clearTimeout = (timer?: number) => { if (timer !== undefined) timers.delete(timer); };
+  const advance = (delta: number) => {
+    clock += delta;
+    for (const [timerId, timer] of [...timers]) {
+      if (timer.at > clock) continue;
+      timers.delete(timerId);
+      timer.run();
+    }
+  };
+  const replies: Array<(sessions: Record<string, unknown>) => void> = [];
+  display.fetch = () => new Promise<Response>(resolve => {
+    replies.push(sessions => resolve(new Response(JSON.stringify({ ok: true, sessions }))));
+  });
+  display.eval(buildBootstrapScript({
+    css: "", chatLook: normalizeChatLook({ titleCites: 1 }), goalApi: "/api/goal-sessions",
+  }));
+  const state = display.__zcodeBeautify;
+  check("unknown rows share one retry timer and deduplicate session ids", state.tcGoalRetry?.size === 33 && timers.size === 1 && replies.length === 1);
+  advance(500);
+  const late = addTitle("sess_late");
+  await sleep(60);
+  check("late row joins the same pending timer", state.tcGoalRetry?.size === 34 && timers.size === 1);
+  advance(1500);
+  check("only due ids drain while a later retry stays armed", state.tcGoalRetry?.size === 1 && state.tcGoalRetry.has("sess_late") && timers.size === 1);
+  advance(500);
+  check("both retry deadlines coalesce behind one busy request", timers.size === 0 && replies.length === 1 && state.tcGoalQueued);
+  replies[0]({});
+  await sleep(0);
+  check("settling the busy request triggers just one follow-up", replies.length === 2);
+  replies[1]?.({ sess_batch_0: { status: "active" }, sess_late: { status: "paused" } });
+  await sleep(0);
+  check("follow-up marks duplicate and late rows, never inherited names", [titles[0], repeated, late].every(title => chipsOf(title).length === 1) && !viewOf(inherited));
+  check("unresolved rows still share one timer after the map changes", timers.size === 1 && !!state.tcGoalRetryTimer);
+  display.eval(buildResetScript());
+  advance(2500);
+  check("reset removes retry, poll and pending work", timers.size === 0 && !state.tcGoalTimer && !state.tcGoalRetryTimer && !state.tcGoalRetry && !state.tcGoalBusy && !state.tcGoalQueued && replies.length === 2);
+  check("reset restores goal titles", !viewOf(late) && late.textContent === "sess_late");
+  display.close();
 }
 
 // --- part C3: goal map reader (real sqlite via node:sqlite) ------------------
@@ -414,6 +482,33 @@ doc.body.appendChild(sidebar);
         check("goal map has the target sessions", !!res.sessions.sess_goal1 && !!res.sessions.sess_goal2, JSON.stringify(res.sessions));
         check("goal map carries status + title", res.sessions.sess_goal1?.status === "active" && res.sessions.sess_goal1?.title === "测试");
         check("goal map filters invalid ids", !("bad id!" in res.sessions));
+      }
+      const large = new sqlite.DatabaseSync(path.join(dbDir, "db.sqlite"));
+      try {
+        const insert = large.prepare("INSERT INTO session_target VALUES (?,?,?)");
+        insert.run("sess_goal1", "paused", "长".repeat(201));
+        insert.run("__proto__", "active", "prototype");
+        insert.run("constructor", "complete", "constructor");
+        insert.run("toString", null, null);
+        for (const id of [null, "short", "x".repeat(97)]) insert.run(id, "active", "bad");
+        for (const id of ["id_001", "x".repeat(96)]) insert.run(id, "active", "good");
+        large.exec(`WITH RECURSIVE ids(num) AS (VALUES(1) UNION ALL SELECT num + 1 FROM ids WHERE num < 4000)
+          INSERT INTO session_target SELECT 'sess_filler_' || num, 'active', 'filler' FROM ids`);
+        insert.run("sess_goal1", "late", "past limit");
+      } finally {
+        large.close();
+      }
+      const capped = await readGoalSessions(home);
+      check("goal map stops after 4000 distinct valid sessions", capped.ok && Object.keys(capped.sessions).length === 4000);
+      if (capped.ok) {
+        const sessions = capped.sessions;
+        check("duplicate updates before the cap win without using a slot", sessions.sess_goal1.status === "paused" && sessions.sess_goal1.title === "长".repeat(200));
+        check("prototype keys are ordinary own entries", Object.getPrototypeOf(sessions) === null &&
+          ["__proto__", "constructor", "toString"].every(key => Object.hasOwn(sessions, key)) && sessions["__proto__"].title === "prototype");
+        check("null status and title are blank", sessions["toString"].status === "" && sessions["toString"].title === "");
+        check("only 6–96 character tokens qualify", Object.hasOwn(sessions, "id_001") && Object.hasOwn(sessions, "x".repeat(96)) &&
+          !Object.hasOwn(sessions, "short") && !Object.hasOwn(sessions, "x".repeat(97)));
+        check("the 4000th id is present, the 4001st is not", !!sessions.sess_filler_3993 && !sessions.sess_filler_3994);
       }
     }
     check("goal map degrades when the db is missing", (await readGoalSessions(path.join(home, "nope"))).ok === false);

@@ -87,6 +87,11 @@ export const PARTICLE_WORKER_SOURCE = `(function(){
   }
 
   async function loadWasm(url){
+    if (url.startsWith('data:application/wasm;base64,')) {
+      var bytes = Uint8Array.from(atob(url.split(',')[1]), function(character){ return character.charCodeAt(0); });
+      var local = await WebAssembly.instantiate(bytes, {});
+      return validate(local.instance.exports);
+    }
     var res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
     if (!res.ok) throw new Error('wasm HTTP ' + res.status);
     var inst;

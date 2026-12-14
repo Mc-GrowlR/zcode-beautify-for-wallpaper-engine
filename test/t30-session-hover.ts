@@ -812,8 +812,7 @@ const fixtureSession = {
   const serveSrc = read(path.join(root, "src", "core", "server.ts"));
   check("serve exposes /api/session-preview", serveSrc.includes('"/api/session-preview"') && serveSrc.includes("readSessionPreview(session)"));
   check("sanitize accepts sessionHover", serveSrc.includes("sessionHover: cl.sessionHover === 1"));
-  const both = serveSrc.split("previewApi: payload.previewApi").length - 1;
-  check("BOTH manual bootstrap assembly sites carry previewApi", both === 2, `sites=${both}`);
+  check("initial and live preview use shared snapshots", serveSrc.split("themeSnapshot(payload)").length === 3);
   const injectSrc = read(path.join(root, "src", "core", "inject.ts"));
   check("previewApi gated on chatUi (non-ZCode targets stay stock)",
     injectSrc.includes("chatUi && chatLook.sessionHover === 1"));

@@ -235,6 +235,7 @@ interface RawResult {
  */
 export async function repairLaunchers(opts: RepairOptions): Promise<RepairReport> {
   const dryRun = opts.dryRun ?? false;
+  if (target().id === "codex") return { supported: false, dryRun, fixes: [] };
   const action: LauncherAction = opts.action ?? "add";
   if (process.platform !== "win32") {
     return {

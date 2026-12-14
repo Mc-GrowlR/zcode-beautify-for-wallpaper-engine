@@ -128,18 +128,17 @@ const boot = (over: Record<string, unknown> = {}, effects: Record<string, unknow
   const stepsPosted = () => s.lastWorker().posted.filter((m: any) => m.type === "step").length;
   const postedBeforeHide = stepsPosted();
   s.setHidden(true);
+  const pendingStep = s.lastWorker().posted.filter((message: any) => message.type === "step").at(-1);
+  const hiddenBuffer = new Float32Array(3000).buffer;
+  s.emitWorker({ type: "step", session: pendingStep.session, seq: pendingStep.seq, buffer: hiddenBuffer, count: 1000, computeMs: 0.5 });
+  check("hidden in-flight step is recycled without any GL upload", s.lastWorker().posted.at(-1).buffer === hiddenBuffer &&
+    s.glCalls.filter(call => call.name === "bufferSubData").length === uploadsBefore);
   s.tickRaf(1200);
   await sleep(120);
   s.tickRaf(1400);
   check("hidden stops particle computation", stepsPosted() === postedBeforeHide, `${postedBeforeHide}->${stepsPosted()}`);
   s.setHidden(false);
   s.tickRaf(1600);
-  // The step outstanding before hiding may still be pending: answer it once,
-  // then the next pump tick must post a NEW step.
-  const pendingStep = s.lastWorker().posted.filter((m: any) => m.type === "step").pop();
-  if (pendingStep) {
-    s.emitWorker({ type: "step", session: pendingStep.session, seq: pendingStep.seq, buffer: new Float32Array(3000).buffer, count: 1000, computeMs: 0.5 });
-  }
   s.tickRaf(1617);
   s.tickRaf(1634);
   check("visible resumes particle computation", stepsPosted() > postedBeforeHide, `${postedBeforeHide}->${stepsPosted()}`);
@@ -150,6 +149,37 @@ const boot = (over: Record<string, unknown> = {}, effects: Record<string, unknow
   check("effects: disable terminates the worker", s.workerInstances.every((w) => w.terminated === true), String(s.workerInstances.length));
   check("effects: disable clears particles, keeps video", st3.particles.status === "off" && st3.particles.renderCount === 0 && st3.active === true, JSON.stringify(st3.particles));
   s.close();
+}
+
+for (const maxFps of [24, 30, 60]) {
+  for (const videoFirst of [true, false]) {
+    const display = createWallpaperDom({ worker: "ok" });
+    display.w.eval(boot({ wallpaperRender: { engine: "webgl2", preset: "custom", scale: 0.75, maxFps, allow: true, blurPx: 5, code: "" } }, { count: 100 }));
+    const messages = display.lastWorker().posted;
+    const { session } = messages.find((message: any) => message.type === "init");
+    display.emitWorker({ type: "ready", session, backend: "js", count: 100 });
+    const media = display.doc.querySelector("video")!;
+    const buffer = new Float32Array(300).buffer;
+    for (let tick = 0; tick < 120; tick++) {
+      const timestamp = 1000 + tick * 16.67;
+      media.currentTime = tick / 60;
+      display.advanceFrames(1);
+      const present = () => display.fireFrames(timestamp, { mediaTime: media.currentTime, presentedFrames: tick + 1 });
+      if (videoFirst) present();
+      display.tickRaf(timestamp);
+      if (!videoFirst) present();
+      const latest = messages.at(-1);
+      if (latest.type === "step") display.emitWorker({ type: "step", session, seq: latest.seq, buffer, count: 100 });
+    }
+    const videoFrames = display.uploads() - 1;
+    const particleFrames = display.glCalls.filter(call => call.name === "drawArrays" && call.args[0] === "POINTS").length;
+    const expected = maxFps * 2;
+    check(`${maxFps} fps, ${videoFirst ? "video" : "particles"} first: both planes draw within their cap`,
+      videoFrames === expected && particleFrames >= expected - 2 && particleFrames <= expected &&
+      display.w.__zcodeBeautify.wallpaperRender.state().particles.frames === particleFrames,
+      `video=${videoFrames} particles=${particleFrames}`);
+    display.close();
+  }
 }
 
 // --- B2. default/off never starts a Worker --------------------------------

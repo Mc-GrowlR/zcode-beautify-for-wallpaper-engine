@@ -204,6 +204,86 @@ const loaderB = path.join(sandbox, "runtime-b", "overlay-loader.cjs");
   check("D13 explicit install clears the opt-out marker", reinstalled.ok && !fs.existsSync(path.join(overlayDir, ".plugin-overlay-optout")));
 }
 
+{
+  const loader = path.join(overlayDir, "overlay-loader.cjs");
+  const stamp = path.join(overlayDir, "autoheal.stamp");
+  const optOut = path.join(overlayDir, ".plugin-overlay-optout");
+  const noCli = path.join(sandbox, "no-cli");
+  fs.mkdirSync(path.join(noCli, "runtime"), { recursive: true });
+  fs.writeFileSync(path.join(noCli, "runtime", "overlay-loader.cjs"), "");
+  process.env.ZCODE_BEAUTIFY_PLUGIN_ROOT = noCli;
+  saveConfig({ experimental: { enabled: true } });
+  makeAsar(asarPath, {
+    "out/main/index.js": entrySource + " ".repeat(160_000) + overlayInjectionLine(loader),
+    "out/main/other.js": entrySource,
+    "other.bin": other,
+  });
+  const original = fs.readFileSync(asarPath);
+  const fixedTime = new Date("2025-01-01T00:00:00Z");
+  fs.utimesSync(asarPath, fixedTime, fixedTime);
+  function primeOriginal(): void {
+    fs.writeFileSync(asarPath, original);
+    fs.utimesSync(asarPath, fixedTime, fixedTime);
+    autoHealOverlay();
+  }
+  function replaceBytes(before: string, after: string): void {
+    const bytes = Buffer.from(original);
+    const offset = bytes.indexOf(before);
+    if (offset < 0 || Buffer.byteLength(before) !== Buffer.byteLength(after)) throw new Error("bad asar fixture");
+    bytes.write(after, offset);
+    const replacement = path.join(sandbox, "replacement.asar");
+    fs.writeFileSync(replacement, bytes);
+    fs.utimesSync(replacement, fixedTime, fixedTime);
+    fs.renameSync(replacement, asarPath);
+  }
+  function headerParses(): number {
+    const parse = JSON.parse;
+    let count = 0;
+    try {
+      JSON.parse = (text, reviver) => {
+        if (text.startsWith('{"files":')) count++;
+        return parse(text, reviver);
+      };
+      autoHealOverlay();
+      return count;
+    } finally {
+      JSON.parse = parse;
+    }
+  }
+  try {
+    check("D14 first check parses the archive, unchanged polls skip parsing", headerParses() === 1 && headerParses() === 0 && !fs.existsSync(stamp));
+    check("D15 explicit inspections still count every file", inspectAsar(asarPath).fileCount === 4);
+    replaceBytes("other.bin", "otter.bin");
+    check("D16 same-size, same-mtime header edit invalidates verification", headerParses() === 1 && headerParses() === 0 && !fs.existsSync(stamp));
+    primeOriginal();
+    replaceBytes("out/main/index.js", "out/main/other.js");
+    check("D17 package main change requests repair immediately", headerParses() === 1 && fs.existsSync(stamp));
+    fs.rmSync(stamp, { force: true });
+    primeOriginal();
+    replaceBytes("overlay-loader.cjs", "overlay-loader.cjx");
+    fs.writeFileSync(optOut, "test");
+    autoHealOverlay();
+    check("D18 opt-out still blocks repair after a healthy check", !fs.existsSync(stamp));
+    fs.rmSync(optOut, { force: true });
+    saveConfig({ experimental: { enabled: false } });
+    autoHealOverlay();
+    check("D19 experimental gate still blocks repair", !fs.existsSync(stamp));
+    saveConfig({ experimental: { enabled: true } });
+    check("D20 equal-size replacement near end of large entry requests repair", headerParses() === 1 && fs.existsSync(stamp));
+    fs.rmSync(stamp, { force: true });
+    primeOriginal();
+    fs.truncateSync(asarPath, original.length - 2048);
+    autoHealOverlay();
+    check("D21 short reads never request repair from a partial archive", !fs.existsSync(stamp));
+    fs.writeFileSync(asarPath, original);
+    check("D22 valid archive recovers after truncation", headerParses() === 1 && headerParses() === 0 && !fs.existsSync(stamp));
+  } finally {
+    process.env.ZCODE_BEAUTIFY_PLUGIN_ROOT = root;
+    fs.rmSync(optOut, { force: true });
+    fs.rmSync(stamp, { force: true });
+  }
+}
+
 // --- D2: client update + auto-heal + rollback -----------------------------
 {
   // Simulate a client update replacing app.asar with a clean build: the loader

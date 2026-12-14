@@ -314,7 +314,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   w.requestAnimationFrame = (cb) => { rafQ.push(cb); return rafQ.length; };
   w.cancelAnimationFrame = (id) => { rafQ[id - 1] = null; };
   let reduced = false;
-  w.matchMedia = () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} });
+  w.matchMedia = () => ({ get matches() { return reduced; }, addEventListener() {}, removeEventListener() {} });
+  let nowMs = 0;
+  Object.defineProperty(dom.window.performance, "now", { value: () => nowMs });
+  function tick(timestamp: number) {
+    const index = rafQ.findIndex(Boolean);
+    const callback = rafQ[index];
+    if (!callback) throw new Error("No pending animation frame");
+    rafQ[index] = null;
+    nowMs = timestamp;
+    callback(timestamp);
+  }
+  const pendingFrames = () => rafQ.filter(Boolean).length;
   w.__zcodeBeautify = { hostAccent: "#123456" };
   // Dark host: the follow-model map must pick its dark variant.
   w.document.documentElement.classList.add("dark");
@@ -331,9 +342,43 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   check("follow accent falls back to the host accent",
     root.style.getPropertyValue("--zb-prism-accent") === "#123456" && root.getAttribute("data-zb-prism-accent-src") === "host");
   check("glow loop started", rafQ.filter(Boolean).length === 1 && !!w.__zbPrismEngine?.raf);
-  const first = rafQ.find(Boolean)!;
-  first(1000);
+  tick(1000);
   check("glow loop counts frames", (w.__zbPrismEngine?.frames ?? 0) >= 1, String(w.__zbPrismEngine?.frames));
+  const draft = w.document.querySelector('[data-session-id="draft"]')!;
+  draft.setAttribute("data-session-id", "chat");
+  await Promise.resolve();
+  check("a chat-only window stops requesting glow frames", !w.__zbPrismEngine?.raf && pendingFrames() === 0);
+  const fragment = w.document.createElement("div");
+  fragment.innerHTML = '<div><span>new message</span></div>';
+  w.document.body.appendChild(fragment);
+  await Promise.resolve();
+  check("streamed chat DOM does not wake the glow", pendingFrames() === 0);
+  nowMs = 3500;
+  draft.setAttribute("data-session-id", "draft");
+  await Promise.resolve();
+  check("reusing a pane for a draft wakes the glow", pendingFrames() === 1);
+  tick(4000);
+  check("returning to draft preserves drift phase", root.style.getPropertyValue("--zb-prism-glow-x") === (50 + Math.sin(4 * 0.11) * 10).toFixed(2) + "%");
+  const secondPane = w.document.createElement("section");
+  secondPane.innerHTML = '<div data-session-id="draft"></div>';
+  w.document.body.appendChild(secondPane);
+  await Promise.resolve();
+  const pendingId = w.__zbPrismEngine?.raf;
+  draft.remove();
+  await Promise.resolve();
+  check("a second draft keeps exactly the same loop alive", pendingFrames() === 1 && pendingId === w.__zbPrismEngine?.raf);
+  secondPane.remove();
+  await Promise.resolve();
+  check("removing the last draft subtree stops the glow", pendingFrames() === 0);
+  w.document.body.appendChild(secondPane);
+  await Promise.resolve();
+  check("a nested draft starts the glow on mount", pendingFrames() === 1);
+  reduced = true;
+  w.__zbPrismEngine?.mqHandler();
+  check("live reduced-motion change suspends the loop", pendingFrames() === 0);
+  reduced = false;
+  w.__zbPrismEngine?.mqHandler();
+  check("live reduced-motion change resumes one loop", pendingFrames() === 1);
 
   // follow the model: click re-scan finds a freshly-mounted trigger
   const trig = w.document.createElement("button");
@@ -349,6 +394,23 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   Object.defineProperty(w.document, "hidden", { configurable: true, value: true });
   w.document.dispatchEvent(new w.Event("visibilitychange"));
   check("hidden window cancels the rAF loop", !w.__zbPrismEngine?.raf);
+  secondPane.remove();
+  Object.defineProperty(w.document, "hidden", { configurable: true, value: false });
+  w.document.dispatchEvent(new w.Event("visibilitychange"));
+  check("showing a chat-only window does not rearm the loop", pendingFrames() === 0);
+  const snapshotScript = buildPrismEngineScript(DEFAULT_PRISM, true);
+  const evalSnapshot = (preset: string) => w.eval(`(function(){
+    var snapshot = { prism: ${JSON.stringify(enabled)} };
+    var BUBBLE = JSON.stringify({preset: ${JSON.stringify(preset)}});
+    var CUSTOM_CSS = 'background-position: var(--zb-prism-glow-y, 0)';
+    ${snapshotScript}
+  })();`);
+  evalSnapshot("default");
+  check("snapshot mode ignores unused custom bubble CSS", root.hasAttribute("data-zb-prism") && pendingFrames() === 0);
+  evalSnapshot("custom");
+  check("active custom bubbles can consume glow outside a draft", pendingFrames() === 1);
+  evalSnapshot("default");
+  check("leaving custom bubbles releases the glow", pendingFrames() === 0);
 
   // disabled generation tears everything down
   const offScript = buildPrismEngineScript({ ...enabled, enabled: false });
@@ -356,6 +418,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   check("disable removes root attrs + vars",
     !root.hasAttribute("data-zb-prism") && !root.getAttribute("style")?.includes("--zb-prism-accent"));
   check("disable clears the loop + model timer", !w.__zbPrismEngine?.raf && !w.__zbPrismEngine?.modelTimer);
+  w.document.body.appendChild(draft);
+  await Promise.resolve();
+  check("old observers cannot rearm glow after disable", pendingFrames() === 0);
 
   // reduced motion: no loop unless explicitly ignored
   reduced = true;

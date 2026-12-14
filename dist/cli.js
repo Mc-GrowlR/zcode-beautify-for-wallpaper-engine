@@ -551,10 +551,9 @@ html[data-zb-prism="1"][data-zb-prism-reduced="1"] .zb-prism-ripple { display: n
 }
 `;
 }
-function buildPrismEngineScript(prism) {
-  const cfg = normalizePrism(prism);
+function buildPrismEngineScript(prism, snapshotMode = false) {
   return `(function(){
-  var CFG = ${JSON.stringify(cfg)};
+  var CFG = ${snapshotMode ? "snapshot.prism" : JSON.stringify(normalizePrism(prism))};
   var G = window.__zbPrismEngine || (window.__zbPrismEngine = {});
   var ROOT = document.documentElement;
   var ATTR = 'data-zb-prism';
@@ -563,6 +562,7 @@ function buildPrismEngineScript(prism) {
 
   G.destroy = function(){
     if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; }
+    if (G.glowObs) { G.glowObs.disconnect(); G.glowObs = null; }
     if (G.modelTimer) { clearInterval(G.modelTimer); G.modelTimer = 0; }
     if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} G.modelObs = null; }
     if (G.htmlObs) { try { G.htmlObs.disconnect(); } catch (e) {} G.htmlObs = null; }
@@ -654,8 +654,10 @@ function buildPrismEngineScript(prism) {
     if (G.trig === trig) return;
     if (G.modelObs) { try { G.modelObs.disconnect(); } catch (e) {} }
     G.trig = trig;
-    G.modelObs = new MutationObserver(function(){ applyAccent(); });
-    G.modelObs.observe(trig, { attributes: true, attributeFilter: ['data-model-current-value','aria-label'] });
+    if (typeof MutationObserver === 'function') {
+      G.modelObs = new MutationObserver(function(){ applyAccent(); });
+      G.modelObs.observe(trig, { attributes: true, attributeFilter: ['data-model-current-value','aria-label'] });
+    }
     applyAccent();
   }
   watchTrigger();
@@ -671,17 +673,22 @@ function buildPrismEngineScript(prism) {
   }
 
   // --- ambient glow drift (the only continuous loop) ------------------------
+  var draftSelector = '[data-session-id="draft"]';
+  var glowDraft = null;
+  var glowEpoch = (window.performance && performance.now) ? performance.now() : Date.now();
+  var customGlow = typeof CUSTOM_CSS === 'string' && /--zb-prism-glow-[xy]/.test(CUSTOM_CSS);
+  if (customGlow && typeof BUBBLE === 'string') {
+    try { customGlow = JSON.parse(BUBBLE).preset === 'custom'; } catch (error) {}
+  }
   function stopGlow(){ if (G.raf) { try { cancelAnimationFrame(G.raf); } catch (e) {} G.raf = 0; } }
   function startGlow(){
-    if (G.raf || reduced() || CFG.motionLevel === 'off' || !CFG.homeGlow || CFG.ambientIntensity === 0) return;
-    if (document.hidden) return;
-    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    if (G.raf || document.hidden || reduced()) return;
     var speed = CFG.motionLevel === 'ultra' ? 0.11 : CFG.motionLevel === 'standard' ? 0.065 : 0.032;
     function step(t){
       if (!G.raf) return;
       if (document.hidden) { G.raf = 0; return; }
       G.frames++;
-      var e = (t - t0) / 1000;
+      var e = (t - glowEpoch) / 1000;
       var x = 50 + Math.sin(e * speed) * 10;
       var y = 5 + Math.cos(e * speed * 0.83) * 6;
       ROOT.style.setProperty('--zb-prism-glow-x', x.toFixed(2) + '%');
@@ -690,16 +697,43 @@ function buildPrismEngineScript(prism) {
     }
     G.raf = requestAnimationFrame(step);
   }
+  function watchDraft(changes){
+    if (glowDraft) {
+      if (glowDraft.isConnected && glowDraft.matches(draftSelector)) return;
+      glowDraft = document.querySelector(draftSelector);
+      if (!glowDraft) stopGlow();
+      return;
+    }
+    for (var change of changes) {
+      if (change.type === 'attributes') {
+        if (change.target.isConnected && change.target.matches(draftSelector)) glowDraft = change.target;
+      } else {
+        for (var added of change.addedNodes) {
+          if (added.nodeType !== 1 || !added.isConnected) continue;
+          glowDraft = added.matches(draftSelector) ? added : added.firstElementChild && added.querySelector(draftSelector);
+          if (glowDraft) break;
+        }
+      }
+      if (glowDraft) { startGlow(); return; }
+    }
+  }
   function syncMotion(){
     ROOT.setAttribute('data-zb-prism-reduced', reduced() ? '1' : '0');
-    stopGlow();
-    startGlow();
+    if (G.glowObs) { G.glowObs.disconnect(); G.glowObs = null; }
+    glowDraft = null;
+    if (document.hidden || reduced() || CFG.motionLevel === 'off' || !CFG.homeGlow || CFG.ambientIntensity === 0 || typeof requestAnimationFrame !== 'function') {
+      stopGlow();
+      return;
+    }
+    if (customGlow || typeof MutationObserver !== 'function') { startGlow(); return; }
+    glowDraft = document.querySelector(draftSelector);
+    G.glowObs = new MutationObserver(watchDraft);
+    G.glowObs.observe(ROOT, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-session-id'] });
+    if (glowDraft) startGlow();
+    else stopGlow();
   }
   syncMotion();
-  on(document, 'visibilitychange', function(){
-    if (document.hidden) stopGlow();
-    else startGlow();
-  });
+  on(document, 'visibilitychange', syncMotion);
   if (mq) {
     G.mq = mq;
     G.mqHandler = function(){ syncMotion(); };
@@ -1106,7 +1140,7 @@ function mergeWallpaperEffects(stored, patch) {
 function resolveWallpaperEffects(cfg, ctx) {
   if (cfg.enabled !== 1)
     return { allow: false, code: "effects-disabled" };
-  if (ctx.appId !== "zcode")
+  if (ctx.appId !== "zcode" && ctx.appId !== "codex")
     return { allow: false, code: "target-not-zcode" };
   if (!ctx.hasVideo)
     return { allow: false, code: "no-video" };
@@ -1121,7 +1155,7 @@ function resolveWallpaperEffects(cfg, ctx) {
 function resolveWallpaperRender(cfg, ctx) {
   if (cfg.engine === "native")
     return { attempt: false, code: "engine-native" };
-  if (ctx.appId !== "zcode")
+  if (ctx.appId !== "zcode" && ctx.appId !== "codex")
     return { attempt: false, code: "target-not-zcode" };
   if (ctx.isUpdateWindow)
     return { attempt: false, code: "update-window" };
@@ -1140,7 +1174,7 @@ var WALLPAPER_RENDER_VER, PRESET_VALUES, DEFAULT_WALLPAPER_RENDER, AUTO_WEBGL2_A
 var init_wallpaperRender = __esm({
   "dist/core/wallpaperRender.js"() {
     "use strict";
-    WALLPAPER_RENDER_VER = "16";
+    WALLPAPER_RENDER_VER = "17";
     PRESET_VALUES = {
       quality: { scale: 1, maxFps: 0 },
       balanced: { scale: 0.75, maxFps: 0 },
@@ -1240,6 +1274,11 @@ var init_particleWorker = __esm({
   }
 
   async function loadWasm(url){
+    if (url.startsWith('data:application/wasm;base64,')) {
+      var bytes = Uint8Array.from(atob(url.split(',')[1]), function(character){ return character.charCodeAt(0); });
+      var local = await WebAssembly.instantiate(bytes, {});
+      return validate(local.instance.exports);
+    }
     var res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
     if (!res.ok) throw new Error('wasm HTTP ' + res.status);
     var inst;
@@ -1464,6 +1503,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
         totalRttMs: fx.totalRttMs,
         initMs: fx.initMs,
         steps: fx.steps,
+        frames: fx.frame,
         drops: fx.drops,
         debug: !!(fx.cfg && fx.cfg.debug)
       }
@@ -1802,9 +1842,10 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
   }
 
   function drawFrame(allowUpload, forceUpload, uploadKey){
-    if (!gl || !video) return false;
+    if (!gl || !video || st.suspended || !isVisible()) return false;
     // Video dimensions change on source switch: invalidate the cached layout.
-    if (video.videoWidth !== st.srcW || video.videoHeight !== st.srcH) st.layoutDirty = true;
+    var sourceResized = video.videoWidth !== st.srcW || video.videoHeight !== st.srcH;
+    if (sourceResized) st.layoutDirty = true;
     var L = st.layout;
     if (st.layoutDirty || !L) {
       L = computeLayout();
@@ -1814,7 +1855,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     }
     if (!texSrc) return false;
     if (!st.fboOk) { fail('fbo-incomplete'); return false; }
-    if (allowUpload && !upload(!!forceUpload, uploadKey)) return false;
+    if ((allowUpload || sourceResized) && !upload(!!forceUpload, uploadKey)) return false;
     try {
       var s = st.srcW / st.srcH;
       var d = st.workW / st.workH;
@@ -1907,6 +1948,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     steps: 0,
     drops: 0,
     dirty: false,
+    nextDeadline: 0,
     acc: 0,
     lastTick: 0,
     running: false,
@@ -1926,7 +1968,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
   };
 
   function fxCanRun(){
-    return !!(fx.cfg && fx.wants && st.active && st.allow && !fx.failLock && gl);
+    return !!(fx.cfg && fx.wants && st.active && st.allow && !st.suspended && isVisible() && !fx.failLock && gl);
   }
 
   // A dedicated transparent canvas above the video canvas: a particle update
@@ -2320,7 +2362,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
       fx.status = 'ready';
       fx.ready = true;
       fxBindPointer(true);
-      if (!fxInitParticleGL()) return;
+      if (st.active && !st.suspended && isVisible() && !fxInitParticleGL()) return;
       // Draw the initial particle state immediately when the worker sends one.
       fx.dirty = true;
       if (st.active && !st.suspended) fxSetRunning(true);
@@ -2330,7 +2372,9 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (m.type === 'step') {
       fx.pending = false;
       if (m.buffer) {
-        try { fxUploadParticles(new Float32Array(m.buffer), m.count | 0); } catch (e) {}
+        if (fx.running && !st.suspended && isVisible()) {
+          try { fxUploadParticles(new Float32Array(m.buffer), m.count | 0); } catch (error) {}
+        }
         try { fx.worker.postMessage({ type: 'recycle', buffer: m.buffer }, [m.buffer]); } catch (e) {}
       }
       fx.steps++;
@@ -2410,7 +2454,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (wp) wp.classList.add(CLASS_ON);
     if (cv) cv.style.display = 'block';
     st.active = true;
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     st.lastRvfcAt = now();
     st.pumpMode = false;
     st.lastFrameIndex = -1;
@@ -2441,12 +2485,16 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
   // FPS cap with accumulated deadlines: skipped periods are dropped, never
   // replayed ("\u8DF3\u8FC7\u8FC7\u671F\u5468\u671F\uFF0C\u4E0D\u8FFD\u5E27"). Shared by the video-frame callback and
   // the rAF pump so the two paths cannot double-draw one slot.
-  function paceAllowed(t){
+  function paceAllowed(timestamp, clock){
     if (!(st.maxFps > 0)) return true;
     var period = 1000 / st.maxFps;
-    if (!st.nextDeadline) st.nextDeadline = t;
-    if (t + 0.5 < st.nextDeadline) { st.skipped++; return false; }
-    while (st.nextDeadline <= t) st.nextDeadline += period;
+    var deadline = clock.nextDeadline || timestamp;
+    var elapsed = timestamp + 0.5 - deadline;
+    if (elapsed < 0) {
+      if (clock === st) st.skipped++;
+      return false;
+    }
+    clock.nextDeadline = deadline + (Math.floor(elapsed / period) + 1) * period;
     return true;
   }
 
@@ -2461,7 +2509,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (meta && typeof meta.mediaTime === 'number') st.lastFrameIndex = frameIndex(meta.mediaTime);
     else st.lastFrameIndex = frameIndex();
     var t = typeof ts === 'number' && ts > 0 ? ts : now();
-    if (!paceAllowed(t)) return;
+    if (!paceAllowed(t, st)) return;
     drawFrame(true, true);
   }
 
@@ -2487,44 +2535,39 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
       // decoder's own frame counter over ~1s. A single callback interval is not
       // enough: a 30 fps clip legitimately gaps 33ms and must not be mistaken
       // for a starved 60 fps clip (that misread doubled uploads).
-      var q = null;
-      try { q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (e) {}
-      if (q && typeof q.totalVideoFrames === 'number') {
-        if (!st.fpsSampleAt) {
-          st.fpsSampleAt = t;
-          st.fpsSampleFrames = q.totalVideoFrames;
-          st.fpsSampleCb = 0;
-        } else if (t - st.fpsSampleAt >= 1000) {
-          var dt = (t - st.fpsSampleAt) / 1000;
-          var decodedFps = (q.totalVideoFrames - st.fpsSampleFrames) / dt;
-          var cbFps = st.fpsSampleCb / dt;
-          if (!st.pumpMode && st.periodLearned && decodedFps > 5 && cbFps < decodedFps * 0.85) {
+      if (!st.pumpMode && (!st.fpsSampleAt || t - st.fpsSampleAt >= 1000)) {
+        var quality = null;
+        try { quality = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null; } catch (error) {}
+        var decoded = quality && typeof quality.totalVideoFrames === 'number' ? quality.totalVideoFrames : -1;
+        if (st.fpsSampleAt && st.fpsSampleFrames >= 0 && decoded >= 0 && st.periodLearned) {
+          var seconds = (t - st.fpsSampleAt) / 1000;
+          var decodedFps = (decoded - st.fpsSampleFrames) / seconds;
+          var cbFps = st.fpsSampleCb / seconds;
+          if (decodedFps > 5 && cbFps < decodedFps * 0.85) {
             st.pumpMode = true;
-            // Without a media-time estimate fall back to the decoder rate.
-            if (!st.periodLearned && decodedFps > 5 && decodedFps < 240) st.framePeriod = 1 / decodedFps;
             if (rvfc && typeof v.cancelVideoFrameCallback === 'function') {
               try { v.cancelVideoFrameCallback(rvfc); } catch (e) {}
             }
             rvfc = 0;
           }
-          st.fpsSampleAt = t;
-          st.fpsSampleFrames = q.totalVideoFrames;
-          st.fpsSampleCb = 0;
         }
+        st.fpsSampleAt = t;
+        st.fpsSampleFrames = decoded;
+        st.fpsSampleCb = 0;
       }
       if (st.pumpMode) {
         var idx = frameIndex();
         // Seek / loop wrap moves the index backwards: a new frame is on screen.
         if (idx < st.lastFrameIndex) st.lastFrameIndex = -1;
         // Monotonic media-frame index: never upload the same frame twice.
-        if (paceAllowed(t) && idx > st.lastFrameIndex) {
+        if (idx > st.lastFrameIndex && paceAllowed(t, st)) {
           if (drawFrame(true, false)) st.lastFrameIndex = idx;
         }
       }
     }
     // Particle updates share this one scheduling loop: a new worker result
     // redraws the canvas WITHOUT re-uploading the video texture.
-    if (fx.dirty && st.active && !st.suspended && isVisible() && paceAllowed(t)) {
+    if (fx.dirty && fx.renderCount && st.active && !st.suspended && isVisible() && paceAllowed(t, fx)) {
       fx.dirty = false;
       drawParticles();
     }
@@ -2535,8 +2578,17 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     pumpId = requestAnimationFrame(pump);
   }
 
+  function redrawLayout(){
+    if (tornDown || !st.active || st.suspended || !isVisible() || !video) return;
+    if (Math.max(1, window.devicePixelRatio || 1) !== st.dpr) {
+      measureLayer();
+      st.layoutDirty = true;
+    }
+    if (st.layoutDirty || (video.readyState >= 2 && (video.videoWidth !== st.srcW || video.videoHeight !== st.srcH))) drawFrame(false);
+  }
+
   function watchdog(){
-    if (tornDown || !st.active) return;
+    if (tornDown || !st.active || st.suspended || !isVisible()) return;
     // Low-frequency draw-rate summary (1 s window); diagnostics stay cheap.
     var tn = now();
     if (!st.fpsAt) { st.fpsAt = tn; st.fpsFrames = st.frames; }
@@ -2546,12 +2598,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
       st.fpsFrames = st.frames;
     }
     // DPR change (drag to another monitor) may not fire ResizeObserver.
-    if (video && Math.max(1, window.devicePixelRatio || 1) !== st.dpr) {
-      measureLayer();
-      st.layoutDirty = true;
-      drawFrame(false);
-    }
-    if (!isVisible() || st.suspended) return;
+    redrawLayout();
     var v = video;
     if (!v || v.paused || v.readyState < 2) return;
     // Media clock advancing + no output for 2s = frozen pipeline. Hidden
@@ -2606,7 +2653,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (style) style.remove();
     st.active = false;
     st.lastUploadKey = "";
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     // GL-dependent caches die with the context; the next initGL rebuilds them.
     st.layout = null;
     st.layoutDirty = true;
@@ -2692,12 +2739,10 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (!wp || typeof ResizeObserver !== 'function') return;
     ro = new ResizeObserver(function(){
       measureLayer();
-      st.layoutDirty = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (!st.layoutDirty || rafId || st.suspended || !isVisible()) return;
       rafId = requestAnimationFrame(function(){
         rafId = 0;
-        if (!st.active || tornDown) return;
-        drawFrame(false);
+        redrawLayout();
       });
     });
     try { ro.observe(wp); } catch (e) {}
@@ -2758,7 +2803,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (st.failure && FAIL_CODES[st.failure.code]) { if (st.active) restoreNative(st.failure.code); return; }
     if (!isVisible()) { suspend(); return; }
     st.suspended = false;
-    if (st.active) { schedule(); return; }
+    if (st.active) { redrawLayout(); schedule(); return; }
     start();
   }
 
@@ -2766,21 +2811,27 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (tornDown) return;
     st.suspended = true;
     cancelSchedule();
-    st.nextDeadline = 0;
+    st.nextDeadline = fx.nextDeadline = 0;
     fxSetRunning(false);
   }
 
   function resume(){
-    if (tornDown) return;
+    if (tornDown || !isVisible()) return;
+    if (st.suspended && st.active) {
+      measureLayer();
+      st.lastGoodDraw = now();
+    }
     st.suspended = false;
     // A fresh visible period starts in rVFC mode again (the pump may have
     // taken over while the surface was covered).
-    st.pumpMode = false;
-    st.lastRvfcAt = now();
-    st.lastFrameIndex = -1;
-    st.periodLearned = false;
-    st.fpsSampleAt = 0;
-    st.fpsSampleCb = 0;
+    if (st.pumpMode || !pumpId) {
+      st.pumpMode = false;
+      st.lastRvfcAt = now();
+      st.lastFrameIndex = -1;
+      st.periodLearned = false;
+      st.fpsSampleAt = 0;
+      st.fpsSampleCb = 0;
+    }
     sync();
     if (st.active) { schedule(); startPump(); fxMaybeStart(); fxSetRunning(true); }
   }
@@ -2814,7 +2865,10 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     st.allow = cfg.allow === true;
     st.blockCode = typeof cfg.code === 'string' ? cfg.code : '';
     if (cfg.scale === 1 || cfg.scale === 0.75 || cfg.scale === 0.5) st.scale = cfg.scale;
-    if (cfg.maxFps === 0 || cfg.maxFps === 60 || cfg.maxFps === 30 || cfg.maxFps === 24) st.maxFps = cfg.maxFps;
+    if (cfg.maxFps !== st.maxFps && (cfg.maxFps === 0 || cfg.maxFps === 60 || cfg.maxFps === 30 || cfg.maxFps === 24)) {
+      st.maxFps = cfg.maxFps;
+      st.nextDeadline = fx.nextDeadline = 0;
+    }
     if (typeof cfg.blurPx === 'number' && cfg.blurPx >= 0) st.blurPx = cfg.blurPx;
     if (cfg.fit === 'cover' || cfg.fit === 'contain') st.fit = cfg.fit;
     if (prevScale !== st.scale || prevBlur !== st.blurPx || prevFit !== st.fit) st.layoutDirty = true;
@@ -2838,7 +2892,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
     if (st.active) {
       // Live parameter changes (blur slider, precision, fps) reuse the last
       // uploaded frame \u2014 a redraw, never a new decode or upload.
-      drawFrame(false);
+      redrawLayout();
       return;
     }
     sync();
@@ -2899,8 +2953,213 @@ var init_wallpaperWebgl = __esm({
   }
 });
 
+// dist/core/codexWindows.js
+var codexWindows_exports = {};
+__export(codexWindows_exports, {
+  codexWindowsCandidates: () => codexWindowsCandidates,
+  codexWindowsLaunchPath: () => codexWindowsLaunchPath,
+  isCodexDesktopProcessPath: () => isCodexDesktopProcessPath,
+  isCodexDesktopRunning: () => isCodexDesktopRunning
+});
+import { execFile, execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
+import { win32 as pathWin32 } from "node:path";
+function expandEnvironmentVariables(value) {
+  return value.replace(/%([^%]+)%/g, (match, name) => {
+    const key = Object.keys(process.env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+    return key ? process.env[key] ?? match : match;
+  });
+}
+function normalizeWindowsPath(value) {
+  if (!value)
+    return "";
+  let cleaned = value.replace(/\u0000/g, "").trim().replace(/^\uFEFF/, "");
+  if (cleaned.length >= 2 && (cleaned.startsWith('"') && cleaned.endsWith('"') || cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  cleaned = expandEnvironmentVariables(cleaned);
+  if (!cleaned)
+    return "";
+  const normalized = pathWin32.normalize(cleaned);
+  const root = pathWin32.parse(normalized).root;
+  return normalized.length > root.length ? normalized.replace(/\\+$/, "") : normalized;
+}
+function isDirectoryPath(value) {
+  const normalized = normalizeWindowsPath(value);
+  if (!normalized)
+    return false;
+  try {
+    return statSync(normalized).isDirectory();
+  } catch {
+    return pathWin32.extname(normalized).toLowerCase() !== ".exe";
+  }
+}
+function addCandidate(paths, seen, value) {
+  const candidate = normalizeWindowsPath(value);
+  if (!candidate)
+    return;
+  const key = candidate.toLowerCase();
+  if (seen.has(key))
+    return;
+  seen.add(key);
+  paths.push(candidate);
+}
+function addCandidatesFromRoot(paths, seen, root) {
+  const normalizedRoot = normalizeWindowsPath(root);
+  if (!normalizedRoot)
+    return;
+  for (const executable of DESKTOP_EXECUTABLES) {
+    addCandidate(paths, seen, pathWin32.join(normalizedRoot, "app", executable));
+  }
+  for (const executable of DESKTOP_EXECUTABLES) {
+    addCandidate(paths, seen, pathWin32.join(normalizedRoot, executable));
+  }
+}
+function addOverrideCandidates(paths, seen, override) {
+  const normalized = normalizeWindowsPath(override);
+  if (!normalized)
+    return;
+  if (isDirectoryPath(normalized)) {
+    addCandidatesFromRoot(paths, seen, normalized);
+  } else {
+    addCandidate(paths, seen, normalized);
+  }
+}
+function getAppxInstallLocation() {
+  if (!IS_WINDOWS)
+    return void 0;
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$package = Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1",
+    "if ($package) { [string]$package.InstallLocation }"
+  ].join("; ");
+  try {
+    const output = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 1e4,
+      maxBuffer: 1024 * 1024
+    });
+    return output.replace(/\u0000/g, "").split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0);
+  } catch {
+    return void 0;
+  }
+}
+function getCommonInstallRoots() {
+  const localAppData2 = process.env.LOCALAPPDATA;
+  const programFiles = process.env.ProgramFiles;
+  const programFilesX86 = process.env["ProgramFiles(x86)"];
+  const roots = [
+    localAppData2 && pathWin32.join(localAppData2, "Programs", "OpenAI", "Codex"),
+    localAppData2 && pathWin32.join(localAppData2, "Programs", "Codex"),
+    localAppData2 && pathWin32.join(localAppData2, "OpenAI", "Codex"),
+    localAppData2 && pathWin32.join(localAppData2, "Codex"),
+    programFiles && pathWin32.join(programFiles, "OpenAI", "Codex"),
+    programFiles && pathWin32.join(programFiles, "Codex"),
+    programFilesX86 && pathWin32.join(programFilesX86, "OpenAI", "Codex"),
+    programFilesX86 && pathWin32.join(programFilesX86, "Codex")
+  ];
+  return roots.filter((root) => Boolean(root));
+}
+function codexWindowsCandidates() {
+  if (!IS_WINDOWS)
+    return [];
+  const paths = [];
+  const seen = /* @__PURE__ */ new Set();
+  const override = process.env.CODEX_EXE_PATH;
+  if (override) {
+    addOverrideCandidates(paths, seen, override);
+  }
+  const installLocation = getAppxInstallLocation();
+  if (installLocation) {
+    addCandidatesFromRoot(paths, seen, installLocation);
+  }
+  for (const root of getCommonInstallRoots()) {
+    addCandidatesFromRoot(paths, seen, root);
+  }
+  return paths;
+}
+function codexWindowsLaunchPath(executable) {
+  const store = /\\WindowsApps\\OpenAI\.Codex_[^\\]+__2p2nqsd0c76g0\\app\\ChatGPT\.exe$/i;
+  if (!store.test(pathWin32.normalize(executable)))
+    return executable;
+  const local = process.env.LOCALAPPDATA;
+  if (!local)
+    throw new Error("Cannot locate the Codex Store launch alias because LOCALAPPDATA is missing.");
+  return pathWin32.join(local, "Microsoft", "WindowsApps", "OpenAI.Codex_2p2nqsd0c76g0", "chatgpt-desktop.exe");
+}
+function isConfiguredCodexPath(executablePath) {
+  const override = process.env.CODEX_EXE_PATH;
+  if (!override)
+    return false;
+  const normalizedOverride = normalizeWindowsPath(override).toLowerCase();
+  if (!normalizedOverride)
+    return false;
+  if (executablePath === normalizedOverride)
+    return true;
+  return isDirectoryPath(override) && executablePath.startsWith(`${normalizedOverride}\\`);
+}
+function isCodexDesktopProcessPath(value) {
+  const executablePath = normalizeWindowsPath(value).toLowerCase();
+  if (!executablePath)
+    return false;
+  const executableName = pathWin32.basename(executablePath);
+  if (executableName !== "chatgpt.exe" && executableName !== "codex.exe") {
+    return false;
+  }
+  if (executablePath.includes("\\resources\\") || executablePath.includes("\\node_modules\\")) {
+    return false;
+  }
+  if (isConfiguredCodexPath(executablePath))
+    return true;
+  if (getCommonInstallRoots().some((root) => pathWin32.dirname(executablePath) === root.toLowerCase()))
+    return true;
+  if (!/\\app\\(chatgpt|codex)\.exe$/.test(executablePath)) {
+    return false;
+  }
+  return executablePath.includes("\\openai.codex_") || executablePath.includes("\\codex\\app\\");
+}
+function getRunningExecutablePaths() {
+  if (!IS_WINDOWS)
+    return Promise.resolve([]);
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    `@(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'") | ForEach-Object { if ($_.ExecutablePath) { [string]$_.ExecutablePath } }`
+  ].join("; ");
+  return new Promise((resolve) => {
+    execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 1e4,
+      maxBuffer: 1024 * 1024
+    }, (error, stdout) => {
+      if (error) {
+        resolve([]);
+        return;
+      }
+      resolve(stdout.replace(/\u0000/g, "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0));
+    });
+  });
+}
+async function isCodexDesktopRunning() {
+  const executablePaths = await getRunningExecutablePaths();
+  return executablePaths.some(isCodexDesktopProcessPath);
+}
+var IS_WINDOWS, DESKTOP_EXECUTABLES;
+var init_codexWindows = __esm({
+  "dist/core/codexWindows.js"() {
+    "use strict";
+    IS_WINDOWS = process.platform === "win32";
+    DESKTOP_EXECUTABLES = ["ChatGPT.exe", "Codex.exe"];
+  }
+});
+
 // dist/core/target.js
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSync2 } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2953,7 +3212,7 @@ function queryRegistry(product) {
   for (const root of ["HKCU", "HKLM"]) {
     const key = `${root}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${product}.exe`;
     try {
-      const stdout = execFileSync("reg", ["query", key, "/ve"], {
+      const stdout = execFileSync2("reg", ["query", key, "/ve"], {
         encoding: "utf8",
         timeout: 4e3,
         windowsHide: true
@@ -2967,7 +3226,7 @@ function queryRegistry(product) {
   for (const root of ["HKCU", "HKLM"]) {
     const key = `${root}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`;
     try {
-      const stdout = execFileSync("reg", ["query", key, "/s", "/f", `${product}.exe`, "/d"], { encoding: "utf8", timeout: 8e3, windowsHide: true });
+      const stdout = execFileSync2("reg", ["query", key, "/s", "/f", `${product}.exe`, "/d"], { encoding: "utf8", timeout: 8e3, windowsHide: true });
       for (const line of stdout.split(/\r?\n/)) {
         if (!new RegExp(`${product}\\.exe`, "i").test(line))
           continue;
@@ -2994,7 +3253,7 @@ function queryRegistryViaPowerShell(product) {
     `$out | ForEach-Object { if($_ -match '([A-Za-z]:\\\\[^",]*?\\.exe)'){ $Matches[1] } }`
   ].join("\n");
   try {
-    const stdout = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    const stdout = execFileSync2("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
       encoding: "utf8",
       timeout: 12e3,
       windowsHide: true
@@ -3008,18 +3267,25 @@ function queryRegistryViaPowerShell(product) {
   }
   return void 0;
 }
+function serviceName(app = target()) {
+  return app.id === "codex" ? "codex-beautify" : "zcode-beautify";
+}
 function isTargetId(v) {
-  return v === "zcode" || v === "workbuddy";
+  return v === "codex" || v === "zcode" || v === "workbuddy";
 }
 function fallbackCdpPorts(app = target()) {
   return app.id === "zcode" ? [9229] : [];
 }
 function executableCandidates(app = target(), platform = process.platform) {
   if (platform === "win32") {
+    if (app.id === "codex")
+      return codexWindowsCandidates();
     return app.id === "workbuddy" ? workbuddyCandidates() : zcodeCandidates();
   }
   if (platform === "darwin")
     return macCandidates(app);
+  if (app.id === "codex")
+    return [];
   return app.id === "workbuddy" ? ["/usr/bin/workbuddy", "/opt/WorkBuddy/workbuddy"] : ["/usr/bin/zcode", "/opt/ZCode/zcode"];
 }
 function macCandidates(app) {
@@ -3041,6 +3307,8 @@ function findExecutable(app = target()) {
   });
 }
 function resolveTargetId(requested) {
+  if (builtHost)
+    return builtHost;
   if (isTargetId(requested))
     return requested;
   if (requested === "auto")
@@ -3069,10 +3337,38 @@ function setTarget(requested) {
 function target() {
   return TARGETS[activeId ?? (activeId = resolveTargetId())];
 }
-var installPathCache, ZCODE, WORKBUDDY, TARGETS, activeId;
+var installPathCache, CODEX, ZCODE, WORKBUDDY, TARGETS, builtHost, activeId;
 var init_target = __esm({
   "dist/core/target.js"() {
     "use strict";
+    init_codexWindows();
+    CODEX = {
+      id: "codex",
+      appName: "Codex",
+      exeName: "Codex.exe",
+      exeEnvVars: ["CODEX_EXE_PATH"],
+      macExeEnvVar: "CODEX_APP_PATH",
+      tokens: "codex",
+      dataDirEnvVars: ["CODEX_BEAUTIFY_DATA_DIR"],
+      cdpPort: 9444,
+      apiPort: 9445,
+      defaultDataDir: () => path.join(os.homedir(), ".codex-beautify"),
+      rendererUrlIncludes: ["app://-/index.html", "app://-/", "webview/index.html"],
+      rendererTitles: [],
+      updaterUrlIncludes: [],
+      launchArgs: [
+        "--remote-debugging-address=127.0.0.1",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding"
+      ],
+      supportsChatUi: true,
+      sidebarSelector: ".app-shell-left-panel, [data-sidebar-navigation-root]:not(.app-shell-left-panel *)",
+      startupProbe: "codex-skeleton",
+      launcher: {
+        shortcutMatch: "*Codex.exe",
+        registryKeys: []
+      }
+    };
     ZCODE = {
       id: "zcode",
       appName: "ZCode",
@@ -3140,7 +3436,8 @@ var init_target = __esm({
         registryKeys: ["HKCU:\\Software\\Classes\\workbuddy\\shell\\open\\command"]
       }
     };
-    TARGETS = { zcode: ZCODE, workbuddy: WORKBUDDY };
+    TARGETS = { codex: CODEX, zcode: ZCODE, workbuddy: WORKBUDDY };
+    builtHost = typeof __BEAUTIFY_HOST__ === "undefined" ? void 0 : __BEAUTIFY_HOST__;
   }
 });
 
@@ -3153,6 +3450,16 @@ function startupProbeJs(probe) {
       if (sk && sk.offsetParent !== null && (sk.textContent || '').length > 0) return true;
       var wbRoot = document.querySelector('#root');
       return !wbRoot || wbRoot.childElementCount === 0;
+    }
+    if (${JSON.stringify(probe)} === 'codex-skeleton') {
+      var cx = document.querySelector('#codex-splash, [data-codex-loading], .codex-loading');
+      if (cx) {
+        try {
+          var cxcs = getComputedStyle(cx);
+          if (cxcs.display !== 'none' && cxcs.visibility !== 'hidden' && Number(cxcs.opacity || '1') > 0.05) return true;
+        } catch (e) {}
+      }
+      return false;
     }
     var cls = document.body.className || '';
     if (/zcode-startup/.test(cls)) return !/ready/.test(cls);
@@ -3181,9 +3488,12 @@ __export(cdp_exports, {
   CdpConnection: () => CdpConnection,
   CdpError: () => CdpError,
   LIST_PAGING_VER: () => LIST_PAGING_VER,
+  bubbleSelectors: () => bubbleSelectors,
   buildBootstrapScript: () => buildBootstrapScript,
   buildResetScript: () => buildResetScript,
+  forRenderer: () => forRenderer,
   injectIntoTarget: () => injectIntoTarget,
+  isCodexRendererUrl: () => isCodexRendererUrl,
   isUpdaterTarget: () => isUpdaterTarget,
   listTargets: () => listTargets,
   pickRendererTargets: () => pickRendererTargets
@@ -3191,17 +3501,46 @@ __export(cdp_exports, {
 async function listTargets(port, host = "127.0.0.1") {
   let res;
   try {
-    res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(3e3) });
-  } catch {
+    res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(3e3), redirect: "error" });
+  } catch (cause) {
     const app = target();
-    throw new CdpError(`Cannot reach CDP at ${host}:${port} \u2014 is ${app.appName} running with --remote-debugging-port=${port}?`);
+    throw new CdpError(`Cannot reach CDP at ${host}:${port} \u2014 is ${app.appName} running with --remote-debugging-port=${port}?`, { cause });
   }
   if (!res.ok)
     throw new CdpError(`CDP /json/list returned HTTP ${res.status}`);
-  return await res.json();
+  const list = await res.json();
+  if (target().id !== "codex")
+    return list;
+  return list.filter((candidate) => {
+    try {
+      const ws = new URL(candidate.webSocketDebuggerUrl ?? "");
+      return ws.protocol === "ws:" && ["127.0.0.1", "localhost", "[::1]"].includes(ws.hostname) && Number(ws.port) === port && ws.pathname.startsWith("/devtools/page/");
+    } catch {
+      return false;
+    }
+  });
+}
+function isCodexRendererUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.port || url.searchParams.has("detachedWindow") || url.searchParams.get("windowType") === "detached-window")
+      return false;
+    if (url.protocol === "app:")
+      return url.host === "-" && ["/", "/index.html"].includes(url.pathname);
+    return url.protocol === "file:" && !url.host && url.pathname.endsWith("/webview/index.html");
+  } catch {
+    return false;
+  }
+}
+function forRenderer(source) {
+  if (target().id !== "codex")
+    return source;
+  return "if (window.top === window && (" + isCodexRendererUrl.toString() + ")(location.href)) {\n" + source + "\n}";
 }
 function pickRendererTargets(targets, app = target()) {
   const pages = targets.filter((t2) => t2.type === "page" && t2.webSocketDebuggerUrl);
+  if (app.id === "codex")
+    return pages.filter((page) => isCodexRendererUrl(page.url));
   const main2 = pages.filter((t2) => app.rendererUrlIncludes.some((frag) => t2.url.includes(frag)) || app.rendererTitles.includes(t2.title));
   if (main2.length > 0)
     return main2;
@@ -3224,7 +3563,7 @@ async function injectIntoTarget(target2, payload) {
   try {
     await conn.send("Page.enable");
     await conn.send("Runtime.enable");
-    const bootstrap = buildBootstrapScript(payload);
+    const bootstrap = forRenderer(buildBootstrapScript(payload));
     await conn.send("Page.addScriptToEvaluateOnNewDocument", { source: bootstrap });
     const evalResult = await conn.send("Runtime.evaluate", {
       expression: bootstrap,
@@ -3237,9 +3576,22 @@ async function injectIntoTarget(target2, payload) {
     conn.close();
   }
 }
-function buildBootstrapScript(payload) {
+function bubbleSelectors() {
+  return target().id === "codex" ? { bubble: "[data-user-message-bubble]", bubbleRow: ":is(div,section):has(> [data-user-message-bubble])" } : { bubble: BUBBLE_SELECTOR_REAL, bubbleRow: BUBBLE_ROW_SELECTOR_REAL };
+}
+function buildBootstrapScript(payload, snapshotMode = false) {
+  const codex = target().id === "codex";
+  const { bubble, bubbleRow } = bubbleSelectors();
+  const activity = codex ? '[role="status"][data-shimmer-visibility-root] > [data-activity-icon-slot]' : '[data-chat-loading-icon="true"]';
   const marker = payload.marker ?? "zcode-beautify";
-  const videoSrc = payload.videoSrc ?? "";
+  const field = (key, fallback, nested = false) => {
+    if (snapshotMode) {
+      const value2 = `(snapshot.${key} ?? ${JSON.stringify(fallback)})`;
+      return nested ? `JSON.stringify(${value2})` : value2;
+    }
+    const value = JSON.stringify(payload[key] ?? fallback);
+    return nested ? JSON.stringify(value) : value;
+  };
   return `(function(){
   var MARKER = ${JSON.stringify(marker)};
   var ZB_NAV_T0 = (window.performance && performance.now) ? performance.now() : Date.now();
@@ -3248,7 +3600,7 @@ function buildBootstrapScript(payload) {
   // repaint the wallpaper/theme from a previous generation's baked payload.
   // A live serve clears the marker before injecting again.
   try { if (localStorage.getItem(MARKER + ':disabled') === '1') return; } catch (e) {}
-  var STARTUP_CLEAN = ${JSON.stringify(payload.startupClean !== false)};
+  var STARTUP_CLEAN = ${field("startupClean", true)};
   var CHAT_UI = ${JSON.stringify(payload.chatUi !== false)};
   var PROBE = ${JSON.stringify(payload.startupProbe ?? "zcode-body-class")};
   // The startup screen phase covers the window with loading art \u2014 a wallpaper
@@ -3272,17 +3624,18 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
         (getComputedStyle(document.documentElement).getPropertyValue('--color-primary') || '').trim();
     } catch (e) {}
   }
-  var VIDEO_SRC = ${JSON.stringify(videoSrc)};
-  var POSTER_SRC = ${JSON.stringify(payload.posterSrc ?? "")};
-  var WP_IMG = ${JSON.stringify(payload.wallpaperDataUri ?? "")};
-  var VOL = Math.max(0, Math.min(100, Math.round(${JSON.stringify(payload.videoVolume ?? 0)})));
-  var CHAT = ${JSON.stringify(JSON.stringify(payload.chatLook ?? { chatDim: 0, maskTop: 0, maskBottom: 0, frost: 0, widthCapRem: 0, widthInsetRem: 0, perfSmooth: 0, hideElapsedDecimal: 0, dragResize: 0, composerFade: 0, sessionHover: 0, sessionHoverSide: 1, sessionHoverMax: 10, titleCites: 1 }))};
+  var VIDEO_SRC = ${field("videoSrc", "")};
+  var POSTER_SRC = ${field("posterSrc", "")};
+  var WP_IMG = ${field("wallpaperDataUri", "")};
+  var VOL = Math.max(0, Math.min(100, Math.round(${field("videoVolume", 0)})));
+  var CHAT = ${field("chatLook", { chatDim: 0, maskTop: 0, maskBottom: 0, frost: 0, widthCapRem: 0, widthInsetRem: 0, perfSmooth: 0, hideElapsedDecimal: 0, dragResize: 0, composerFade: 0, sessionHover: 0, sessionHoverSide: 1, sessionHoverMax: 10, titleCites: 1 }, true)};
   // Width changes can take the chat-only fast path, so its handlers need
   // their selectors and drag constants before any early return.
-  var CHAT_LOOK_VER = '5';
+  var CHAT_LOOK_VER = '6';
   var chatChanged = window.__zcodeBeautify.chatKey !== CHAT
     || window.__zcodeBeautify.chatStamp !== CHAT_LOOK_VER;
-  var V4_TIMELINE = '[data-v4-timeline-scroll]';
+  var CODEX_DESKTOP = ${codex};
+  var V4_TIMELINE = CODEX_DESKTOP ? '.thread-scroll-container' : '[data-v4-timeline-scroll]';
   var LEGACY_COLUMNS = '[class*="conversation:max-w-4xl"],[class*="conversation:max-w-6xl"]';
   // 3.x has the same data attributes, but its populated columns use the
   // responsive 4xl/6xl classes. Keep those columns on the legacy rules.
@@ -3301,14 +3654,14 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // reading the FRESHEST endpoint; PREV_API additionally feeds the final
   // identity check so a token rotation re-runs the full apply (same
   // semantics as a wallpaper URL rotation re-running the transition).
-  var PREVIEW_API = ${JSON.stringify(payload.previewApi ?? "")};
+  var PREVIEW_API = ${field("previewApi", "")};
   var PREV_API = window.__zcodeBeautify.previewApi;
   window.__zcodeBeautify.previewApi = PREVIEW_API;
   // \u6807\u9898 goal \u6807\u8BB0: goal sessions get a generated title without the /goal
   // command; this endpoint (token included) maps session ids \u2192 goal status so
   // the title engine can put the chip back. Refreshed by every eval (same
   // stale-closure defense as previewApi).
-  var GOAL_API = ${JSON.stringify(payload.goalApi ?? "")};
+  var GOAL_API = ${field("goalApi", "")};
   var PREV_GOAL_API = window.__zcodeBeautify.goalApi || '';
   window.__zcodeBeautify.goalApi = GOAL_API;
 
@@ -3318,10 +3671,10 @@ ${startupProbeJs(payload.startupProbe ?? "zcode-body-class")}
   // decoder, volume, loop and progress); it never creates a second one. Any
   // failure restores the native picture first and releases GL afterwards.
 ${buildWallpaperRenderEngine(marker)}
-  var RENDER_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperRender ?? null))};
+  var RENDER_JSON = ${field("wallpaperRender", null, true)};
   var RENDER_CFG = null;
   try { RENDER_CFG = JSON.parse(RENDER_JSON); } catch (e) { RENDER_CFG = null; }
-  var EFFECTS_JSON = ${JSON.stringify(JSON.stringify(payload.wallpaperEffects ?? null))};
+  var EFFECTS_JSON = ${field("wallpaperEffects", null, true)};
   var EFFECTS_CFG = null;
   try { EFFECTS_CFG = JSON.parse(EFFECTS_JSON); } catch (e) { EFFECTS_CFG = null; }
   if (RENDER_CFG) RENDER_CFG.effects = EFFECTS_CFG;
@@ -3484,14 +3837,14 @@ ${buildWallpaperRenderEngine(marker)}
   };
   zbInstallLifecycle();
 
-  var BUBBLE = ${JSON.stringify(JSON.stringify(payload.bubbleLook ?? { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }))};
-  var SPIN = ${JSON.stringify(JSON.stringify(payload.spinnerLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
-  var LOAD = ${JSON.stringify(JSON.stringify(payload.chatLoadLook ?? { mode: "default", image: "", spin: true, size: 16 }))};
+  var BUBBLE = ${field("bubbleLook", { preset: "default", tint: 28, radius: 12, width: 70, align: "right" }, true)};
+  var SPIN = ${field("spinnerLook", { mode: "default", image: "", spin: true, size: 16 }, true)};
+  var LOAD = ${field("chatLoadLook", { mode: "default", image: "", spin: true, size: 16 }, true)};
   // \u4F1A\u8BDD\u5217\u8868\u5206\u9875 (sidebar list paging): {initial, step, collapse, showTotal,
   // collapseAll} \u2014 initial 0 = the stock 5/+5 paging with no collapse control;
   // showTotal 1 renders a \u8FD8\u6709 N \u6761 indicator after \u663E\u793A\u66F4\u591A; collapseAll 0
   // makes \u6536\u8D77 step back by the step size per click instead of one shot.
-  var LIST = ${JSON.stringify(JSON.stringify(payload.listPaging ?? { initial: 0, step: 0, collapse: 0, showTotal: 0, collapseAll: 0 }))};
+  var LIST = ${field("listPaging", { initial: 0, step: 0, collapse: 0, showTotal: 0, collapseAll: 0 }, true)};
   // Generation stamp: the BUILD version of the paging engine. Older
   // generations (their addScriptToEvaluateOnNewDocument registrations outlive
   // the serve restart that shipped fixed code) leave identical css/chat/list
@@ -3507,8 +3860,8 @@ ${buildWallpaperRenderEngine(marker)}
   // this function body, and var initializers down below would still be
   // undefined at that point (undefined[preset] throws and kills the whole
   // bootstrap silently).
-  var BUB = '[data-v4-user-input-bubble]';
-  var BUB_ROW = '[class~="group/user-row"]';
+  var BUB = ${JSON.stringify(bubble)};
+  var BUB_ROW = ${JSON.stringify(bubbleRow)};
   // \u4F1A\u8BDD\u6982\u89C8\u60AC\u505C\u5361 state \u2014 initialized HERE, above the fast paths, for the
   // same reason as BUB/RECIPES below: applyChatLook (\u2192 zbHoverApply, which
   // binds listeners closing over these) is reachable from the volume/chat
@@ -3546,7 +3899,7 @@ ${buildWallpaperRenderEngine(marker)}
   // stamp the newest eval would keep that stale closure (which, e.g., knows
   // nothing about goal markers and restores plain titles). Bump whenever the
   // title engine's behavior changes.
-  var TC_VER = '5';
+  var TC_VER = '6';
   var TC_SEL = '[data-task-title-copy]';
   var TC_SRC_CLS = 'zb-tc-src';
   var TC_VIEW_CLS = 'zb-tc-view';
@@ -3644,164 +3997,39 @@ ${buildWallpaperRenderEngine(marker)}
   // Recipes + custom CSS are baked serve-side from core/bubbleRecipes.ts so
   // this table and the panel preview share one source of truth. The custom
   // CSS arrives already sanitized and rewritten to the real selectors.
-  var RECIPES = ${JSON.stringify(bubbleRecipes(BUBBLE_SELECTOR_REAL))};
-  var CUSTOM_CSS = ${JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", BUBBLE_SELECTOR_REAL, BUBBLE_ROW_SELECTOR_REAL))};
+  var RECIPES = ${JSON.stringify(bubbleRecipes(bubble))};
+  var CUSTOM_CSS = ${snapshotMode ? "snapshot.customCss" : JSON.stringify(rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", bubble, bubbleRow))};
   // Prism \u4E3B\u9898 engine: booted BEFORE the fast paths. Motion/follow-model/
   // ripple/caret options live only in this script (not in the CSS text), so a
   // changes-only push would otherwise be swallowed by the identity guards and
   // never reach the renderer. It tears the previous generation down first.
-${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
-  // Volume-only fast path: changing just the audio must not rebuild the
-  // video (instant switch would retire + re-create the decoder). VOL must be
-  // declared ABOVE this block \u2014 it used to sit below the fast path, which
-  // therefore read undefined, unmuted the video and wrote NaN volume (the
-  // serve-side volume re-evaluate fallback was masking exactly this).
-  if (VIDEO_SRC && VOL !== (window.__zcodeBeautify.vol ?? 0)
-      && window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.listStamp === LIST_VER) {
-    var liveVid = document.getElementById(MARKER + '-video');
-    if (liveVid) {
-      liveVid.muted = VOL === 0;
-      liveVid.volume = VOL / 100;
-      // Visibility-aware: a volume push must not wake a parked decoder in a
-      // hidden/minimized window (the lifecycle controller owns playback).
-      zbSyncPlayback();
+${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM, snapshotMode)}
+  var state = window.__zcodeBeautify;
+  var CSS_TEXT = ${field("css", "")};
+  var FIT = ${field("fit", "cover")};
+  var KB_ON = ${field("kenBurns", false)} && !VIDEO_SRC;
+  var style = document.getElementById(MARKER + '-style');
+  if (style && state.cssText === CSS_TEXT && state.videoSrc === VIDEO_SRC && state.wpImg === WP_IMG
+      && state.posterSrc === POSTER_SRC && state.kb === KB_ON && state.fit === FIT) {
+    if (VIDEO_SRC && state.vol !== VOL) {
+      var liveVid = document.getElementById(MARKER + '-video');
+      if (liveVid) {
+        liveVid.muted = VOL === 0;
+        liveVid.volume = VOL / 100;
+        zbSyncPlayback();
+      }
     }
-    window.__zcodeBeautify.vol = VOL;
-    if (chatChanged) {
-      window.__zcodeBeautify.chatKey = CHAT;
-      applyChatLook();
-    }
-    if (window.__zcodeBeautify.bubbleKey !== BUBBLE) {
-      window.__zcodeBeautify.bubbleKey = BUBBLE;
-      applyBubbleLook();
-    }
-    if (window.__zcodeBeautify.spinnerKey !== SPIN) {
-      window.__zcodeBeautify.spinnerKey = SPIN;
-      applySpinnerLook();
-    }
-    if (window.__zcodeBeautify.loadKey !== LOAD) {
-      window.__zcodeBeautify.loadKey = LOAD;
-      applyLoadLook();
-    }
-    if (window.__zcodeBeautify.listKey !== LIST) {
-      window.__zcodeBeautify.listKey = LIST;
-      window.__zcodeBeautify.listStamp = LIST_VER;
-      applyListPaging();
-    }
+    state.vol = VOL;
+    applyUiChanges(false);
     return;
   }
-
-  // Chat-look fast path: the zone masks are standalone CSS-var layers, so a
-  // slider drag must not replay the wallpaper transition. When ONLY the chat
-  // look changed (wallpaper state identical + style element alive), apply it
-  // and bail before any wallpaper work.
-  if (chatChanged) {
-    var chatOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.chatKey = CHAT;
-    applyChatLook();
-    if (chatOnly) return;
-  }
-
-  // Bubble-look fast path (same shape as chat): the bubble rules live in
-  // their own style element driven by --zb-bubble-* vars, so preset/slider
-  // tweaks never touch the wallpaper layer.
-  if (window.__zcodeBeautify.bubbleKey !== BUBBLE) {
-    var bubbleOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.bubbleKey = BUBBLE;
-    applyBubbleLook();
-    if (bubbleOnly) return;
-  }
-
-  // Spinner-look fast path: the running-indicator rules live in their own
-  // style element, so swapping the sidebar spinner image never replays the
-  // wallpaper transition either. bubbleOnly above already refuses to bail
-  // while the spinner changed, so a combined push lands both.
-  if (window.__zcodeBeautify.spinnerKey !== SPIN) {
-    var spinnerOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.spinnerKey = SPIN;
-    applySpinnerLook();
-    if (spinnerOnly) return;
-  }
-
-  // Chat-load fast path (\u4F1A\u8BDD\u5E95\u90E8\u52A0\u8F7D\u56FE\u6807): same shape as the spinner \u2014 its
-  // rules live in their own style element, swapping the icon must not replay
-  // the wallpaper transition.
-  if (window.__zcodeBeautify.loadKey !== LOAD) {
-    var loadOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.loadKey = LOAD;
-    applyLoadLook();
-    if (loadOnly) return;
-  }
-
-  // List-paging fast path (\u4F1A\u8BDD\u5217\u8868\u5206\u9875): the paging state machine lives in
-  // its own observer + per-container attrs, so re-counting rows must not
-  // replay the wallpaper transition either.
-  if (window.__zcodeBeautify.listKey !== LIST) {
-    var listOnly = window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)}
-      && window.__zcodeBeautify.videoSrc === VIDEO_SRC
-      && window.__zcodeBeautify.wpImg === WP_IMG
-      && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))}
-      && window.__zcodeBeautify.vol === VOL
-      && window.__zcodeBeautify.chatKey === CHAT
-      && window.__zcodeBeautify.bubbleKey === BUBBLE
-      && window.__zcodeBeautify.spinnerKey === SPIN
-      && window.__zcodeBeautify.loadKey === LOAD
-      && document.getElementById(MARKER + '-style');
-    window.__zcodeBeautify.listKey = LIST;
-    window.__zcodeBeautify.listStamp = LIST_VER;
-    applyListPaging();
-    if (listOnly) return;
-  }
-
-  // State alone is not proof the DOM work succeeded: an earlier run may have
-  // died halfway (e.g. aborted mid-transition) leaving state set but no style
-  // element \u2014 without the element check every later injection would silently
-  // no-op and the page would never heal. kb participates too: toggling Ken
-  // Burns alone changes no CSS, and without it the toggle would early-return
-  // before applyKb ever runs.
-  if (window.__zcodeBeautify.cssText === ${JSON.stringify(payload.css)} && window.__zcodeBeautify.videoSrc === VIDEO_SRC && window.__zcodeBeautify.wpImg === WP_IMG && window.__zcodeBeautify.kb === ${JSON.stringify(Boolean(payload.kenBurns))} && window.__zcodeBeautify.vol === VOL && window.__zcodeBeautify.chatKey === CHAT && window.__zcodeBeautify.bubbleKey === BUBBLE && window.__zcodeBeautify.spinnerKey === SPIN && window.__zcodeBeautify.loadKey === LOAD && window.__zcodeBeautify.listKey === LIST && window.__zcodeBeautify.listStamp === LIST_VER && PREV_API === PREVIEW_API && PREV_GOAL_API === GOAL_API && document.getElementById(MARKER + '-style')) return;
-  window.__zcodeBeautify.cssText = ${JSON.stringify(payload.css)};
-  window.__zcodeBeautify.videoSrc = VIDEO_SRC;
-  window.__zcodeBeautify.wpImg = WP_IMG;
-  window.__zcodeBeautify.kb = ${JSON.stringify(Boolean(payload.kenBurns))};
-  window.__zcodeBeautify.vol = VOL;
-
-  var style = document.getElementById(MARKER + '-style');
+  state.videoSrc = VIDEO_SRC;
+  state.wpImg = WP_IMG;
+  state.posterSrc = POSTER_SRC;
+  state.kb = KB_ON;
+  state.fit = FIT;
+  state.vol = VOL;
+  state.cssText = null;
   if (!style) {
     style = document.createElement('style');
     style.id = MARKER + '-style';
@@ -3812,7 +4040,6 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // When a transition plays, the swap is deferred to the promote step; instant
   // switches apply it right away. Base wallpaper rules are identical between
   // injections, so holding the old content for one transition is safe.
-  var CSS_TEXT = ${JSON.stringify(payload.css)};
   var cssDeferred = false;
 
   // --- wallpaper application with transition effect --------------------------
@@ -3825,9 +4052,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // change from a blank state apply instantly. The overlay is a plain child
   // of the wallpaper layer, so the ::after dim mask keeps painting above it.
   var wp = document.getElementById(MARKER + '-wallpaper');
-  var HAS_NEW = ${JSON.stringify(Boolean(payload.wallpaperDataUri))} || VIDEO_SRC;
-  var TRANSITION = ${JSON.stringify(payload.transition ?? "fade")};
-  var KB_ON = ${JSON.stringify(Boolean(payload.kenBurns))} && !VIDEO_SRC;
+  var HAS_NEW = !!WP_IMG || VIDEO_SRC;
+  var TRANSITION = ${field("transition", "fade")};
   /** Ken Burns breathing on the settled wallpaper layer (image only): the
    *  running animation's transform outranks the stylesheet's static scale,
    *  and the payload only arms it when blur is off, so the two never fight.
@@ -4008,7 +4234,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
         if (POSTER_SRC) {
           nv.addEventListener('error', function() {
             var W = document.getElementById(MARKER + '-wallpaper');
-            if (W) W.style.backgroundImage = 'url(' + ${JSON.stringify(JSON.stringify(payload.posterSrc ?? ""))} + ')';
+            if (W) W.style.backgroundImage = 'url(' + JSON.stringify(POSTER_SRC) + ')';
           });
         }
         nv.load();
@@ -4023,10 +4249,10 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
           applyKb(false);
         }
       }
-    } else if (${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+    } else if (WP_IMG) {
       if (!animate) retireVideo(document.getElementById(MARKER + '-video'));
       if (!holder) holder = wp; // instant image switch paints the main layer directly
-      holder.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
+      holder.style.backgroundImage = 'url(' + WP_IMG + ')';
     }
 
     if (animate) {
@@ -4122,15 +4348,14 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // according to the live element + real visibility (also covers reuseVid).
   zbSyncPlayback();
 
-  var FIT = ${JSON.stringify(payload.fit ?? "cover")};
   var bp = document.getElementById(MARKER + '-backdrop');
-  if (FIT === 'contain' && ${JSON.stringify(Boolean(payload.wallpaperDataUri))}) {
+  if (FIT === 'contain' && WP_IMG) {
     if (!bp) {
       bp = document.createElement('div');
       bp.id = MARKER + '-backdrop';
       document.documentElement.appendChild(bp);
     }
-    bp.style.backgroundImage = 'url(' + ${JSON.stringify(payload.wallpaperDataUri ?? "")} + ')';
+    bp.style.backgroundImage = 'url(' + WP_IMG + ')';
     bp.dataset.on = '1';
   } else if (bp) {
     bp.dataset.on = '0';
@@ -4142,17 +4367,33 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // edge gradient, and an extra darkening behind the conversation column \u2014
   // set as the scroller's own background so messages stay readable above it.
   // All are static composited layers; no per-frame cost.
-  window.__zcodeBeautify.chatKey = CHAT;
-  applyChatLook();
-  window.__zcodeBeautify.bubbleKey = BUBBLE;
-  applyBubbleLook();
-  window.__zcodeBeautify.spinnerKey = SPIN;
-  applySpinnerLook();
-  window.__zcodeBeautify.loadKey = LOAD;
-  applyLoadLook();
-  window.__zcodeBeautify.listKey = LIST;
-  window.__zcodeBeautify.listStamp = LIST_VER;
-  applyListPaging();
+  applyUiChanges(!state.uiReady);
+  state.cssText = CSS_TEXT;
+
+  function applyUiChanges(force) {
+    if (force || chatChanged || PREV_API !== PREVIEW_API || PREV_GOAL_API !== GOAL_API) {
+      applyChatLook();
+      state.chatKey = CHAT;
+    }
+    if (force || state.bubbleKey !== BUBBLE) {
+      applyBubbleLook();
+      state.bubbleKey = BUBBLE;
+    }
+    if (force || state.spinnerKey !== SPIN) {
+      applySpinnerLook();
+      state.spinnerKey = SPIN;
+    }
+    if (force || state.loadKey !== LOAD) {
+      applyLoadLook();
+      state.loadKey = LOAD;
+    }
+    if (force || state.listKey !== LIST || state.listStamp !== LIST_VER) {
+      applyListPaging();
+      state.listKey = LIST;
+      state.listStamp = LIST_VER;
+    }
+    state.uiReady = true;
+  }
 
   function applyChatLook() {
     window.__zcodeBeautify.chatStamp = CHAT_LOOK_VER;
@@ -4337,6 +4578,15 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
           + '.zb-tc>img,.zb-tc>svg{flex:none;display:block;width:16px;height:16px}'
           + '.zb-tc>.zb-tc-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
         : '');
+    if (CODEX_DESKTOP) {
+      var bodyWidth = widthOn ? v4Preset : '48rem';
+      var widths = ':is(.thread-scroll-container, [data-codex-composer-root])';
+      st.textContent +=
+        (masksOn ? '.thread-scroll-container{background-color:rgb(0 0 0 / var(--zb-chat-dim))!important}' : '')
+        + '[data-codex-composer-root] [data-composer-body]{background-color:color-mix(in srgb,rgb(from var(--color-background-composer-surface,Canvas) r g b / 1) calc(100% - var(--zb-composer-fade)*1%),transparent)!important}'
+        + (widthOn || dragOn ? widths + '{--thread-content-max-width:var(--zb-chat-w,' + bodyWidth + ')!important;--thread-body-max-width:var(--thread-content-max-width)!important}'
+          + '.thread-scroll-container [data-turn-key]{max-width:var(--thread-content-max-width)!important;margin-inline:auto!important}' : '');
+    }
     if (masksOn) {
       if (!fr) { fr = document.createElement('div'); fr.id = MARKER + '-frost'; }
       if (!zm) { zm = document.createElement('div'); zm.id = MARKER + '-zonemask'; }
@@ -4371,6 +4621,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     window.__zcodeBeautify.perfOn = perfOn;
     if (perfOn && !window.__zcodeBeautify.perfBound) {
       window.__zcodeBeautify.perfBound = true;
+      window.__zcodeBeautify.perfListener = perfSched;
       window.addEventListener('scroll', perfSched, true);
       window.addEventListener('resize', perfSched);
       var perfMo = new MutationObserver(perfSched);
@@ -4378,6 +4629,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       window.__zcodeBeautify.perfMo = perfMo;
       perfSched();
     } else if (!perfOn) {
+      if (window.__zcodeBeautify.perfListener) {
+        window.removeEventListener('scroll', window.__zcodeBeautify.perfListener, true);
+        window.removeEventListener('resize', window.__zcodeBeautify.perfListener);
+        window.__zcodeBeautify.perfListener = null;
+      }
+      window.__zcodeBeautify.perfBound = false;
       if (window.__zcodeBeautify.perfMo) {
         try { window.__zcodeBeautify.perfMo.disconnect(); } catch (e) {}
         window.__zcodeBeautify.perfMo = null;
@@ -5520,7 +5777,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     var S = window.__zcodeBeautify;
     if (!S || !S.goals) return null;
     var id = zbTcGoalRowId(span);
-    return (id && S.goals[id]) || null;
+    return id && Object.prototype.hasOwnProperty.call(S.goals, id) ? S.goals[id] : null;
   }
   // Only the LEADING command counts as the marker: a title that merely
   // mentions "/goal" later still gets the hook-in front chip.
@@ -5538,24 +5795,35 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   function zbTcGoalRefresh(force) {
     var S = window.__zcodeBeautify;
     if (!S || !GOAL_API || Number(S.tcOn) !== 1) return;
-    if (S.tcGoalBusy) return;
+    if (S.tcGoalBusy) {
+      if (force) S.tcGoalQueued = true;
+      return;
+    }
     var now = Date.now();
     if (!force && S.tcGoalAt && now - S.tcGoalAt < 8000) return;
     S.tcGoalAt = now;
-    S.tcGoalBusy = true;
+    var request = {};
+    S.tcGoalBusy = request;
+    function finishGoalRequest() {
+      if (S.tcGoalBusy !== request) return;
+      S.tcGoalBusy = null;
+      if (S.tcGoalQueued) {
+        S.tcGoalQueued = false;
+        zbTcGoalRefresh(true);
+      }
+    }
     try {
       fetch(GOAL_API, { cache: 'no-store' })
         .then(function(r) { return r.ok ? r.json() : null; })
         .then(function(j) {
-          S.tcGoalBusy = false;
-          if (!j || j.ok !== true || !j.sessions) return;
+          if (S.tcGoalBusy !== request || S.goalApi !== GOAL_API || !j || j.ok !== true || !j.sessions) return;
           var next = j.sessions;
           var changed = JSON.stringify(next) !== JSON.stringify(S.goals || {});
           S.goals = next;
           if (changed) zbTcSweep(document);
         })
-        .catch(function() { S.tcGoalBusy = false; });
-    } catch (e) { S.tcGoalBusy = false; }
+        .then(finishGoalRequest, finishGoalRequest);
+    } catch (e) { finishGoalRequest(); }
   }
   // A freshly created row's goal target lands in ZCode's db a beat after the
   // session row itself; retry once shortly after so the marker is not stuck
@@ -5566,14 +5834,27 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     var id = zbTcGoalRowId(span);
     if (!id) return;
     zbTcGoalRefresh(false);
-    if (S.goals && S.goals[id]) return;
-    if (!S.tcGoalRetry) S.tcGoalRetry = {};
-    if (S.tcGoalRetry[id]) return;
-    S.tcGoalRetry[id] = 1;
-    setTimeout(function() {
-      delete S.tcGoalRetry[id];
-      zbTcGoalRefresh(true);
-    }, 2000);
+    if (S.goals && Object.prototype.hasOwnProperty.call(S.goals, id)) return;
+    if (!S.tcGoalRetry) S.tcGoalRetry = new Map();
+    if (S.tcGoalRetry.has(id)) return;
+    S.tcGoalRetry.set(id, Date.now() + 2000);
+    if (!S.tcGoalRetryTimer) S.tcGoalRetryTimer = setTimeout(zbTcGoalRetryDue, 2000);
+  }
+  function zbTcGoalRetryDue() {
+    var state = window.__zcodeBeautify;
+    if (!state || !state.tcGoalRetry) return;
+    state.tcGoalRetryTimer = null;
+    var now = Date.now();
+    var due = false;
+    for (var entry of state.tcGoalRetry) {
+      if (entry[1] > now) {
+        state.tcGoalRetryTimer = setTimeout(zbTcGoalRetryDue, entry[1] - now);
+        break;
+      }
+      state.tcGoalRetry.delete(entry[0]);
+      due = true;
+    }
+    if (due) zbTcGoalRefresh(true);
   }
   function zbTcGoalStart() {
     var S = window.__zcodeBeautify;
@@ -5583,6 +5864,12 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   function zbTcGoalStop() {
     var S = window.__zcodeBeautify;
     if (S.tcGoalTimer) { clearInterval(S.tcGoalTimer); S.tcGoalTimer = null; }
+    if (S.tcGoalRetryTimer) clearTimeout(S.tcGoalRetryTimer);
+    S.tcGoalRetryTimer = null;
+    S.tcGoalRetry = null;
+    S.tcGoalBusy = null;
+    S.tcGoalQueued = false;
+    S.tcGoalAt = 0;
   }
   function zbTcFileIcon(name) {
     var img = document.createElement('img');
@@ -5831,7 +6118,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     // Generation handoff (same model as listObs): an observer bound by an
     // older eval keeps firing that generation's closure after a serve
     // restart, so the newest engine must own it.
-    if (!S.tcObs || S.tcObsStamp !== TC_VER) {
+    if (!S.tcObs || S.tcObsStamp !== TC_VER || PREV_GOAL_API !== GOAL_API) {
+      zbTcGoalStop();
       if (S.tcObs) {
         try { S.tcObs.disconnect(); } catch (e3) {}
       }
@@ -5855,7 +6143,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     }, 250);
   }
   function perfApply() {
-    var rows = document.querySelectorAll('.history-message, [class~="group/assistant-turn"]');
+    var rows = document.querySelectorAll(CODEX_DESKTOP
+      ? '.thread-scroll-container [data-turn-key]' : '.history-message, [class~="group/assistant-turn"]');
     if (!rows.length) return;
     // v2 lifecycle (rebuilt after the 6.2.0 "unrendered stretches" bug):
     // the old engine only ever ADDED marks \u2014 baked contain-intrinsic-size
@@ -5868,7 +6157,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     //     always sees live layout where it looks;
     //   \xB7 marks only bake heights of STATIC rows (finished content), so the
     //     placeholder the virtualizer reads stays the truth.
-    var streaming = !!document.querySelector('[data-testid="chat-loading"]');
+    var streaming = !!document.querySelector(CODEX_DESKTOP
+      ? '[role="status"][data-shimmer-visibility-root]' : '[data-testid="chat-loading"]');
     var vh = window.innerHeight || 800;
     // First read flushes any pending layout once; the rest read cached values.
     for (var i = 0; i < rows.length; i++) {
@@ -6085,7 +6375,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       }
     }
     var holder = scroller && scroller.querySelector(LEGACY_COLUMNS);
-    var legacy = !!holder;
+    if (CODEX_DESKTOP && scroller) holder = scroller.querySelector('[data-turn-key]');
+    var legacy = !CODEX_DESKTOP && !!holder;
     if (!holder && scroller && scroller.matches(V4_TIMELINE)) holder = scroller.querySelector(V4_COLUMNS);
     var container = holder && holder.closest('[class~="@container/conversation"]');
     if (container && container.clientWidth < (legacy ? 864 : V4_WIDTH_BREAKPOINT)) holder = null;
@@ -6095,7 +6386,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
     // upper clamp.
     var contentW = 0;
     if (holder && holder.parentElement) {
-      var par = holder.parentElement;
+      var par = CODEX_DESKTOP ? scroller : holder.parentElement;
       var pcs = getComputedStyle(par);
       contentW = par.clientWidth - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.paddingRight) || 0);
       if (!isFinite(contentW) || contentW < 0) contentW = 0;
@@ -6264,6 +6555,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       + ';--zb-bubble-align:' + (B.align === 'left' ? 'flex-start' : 'flex-end') + '}'
       + BUB + '{border-radius:var(--zb-bubble-radius)!important;max-width:var(--zb-bubble-maxw)!important}'
       + BUB_ROW + '{align-items:var(--zb-bubble-align)!important}'
+      + (CODEX_DESKTOP ? BUB + '{align-self:var(--zb-bubble-align)!important;margin-inline:' + (B.align === 'left' ? '0 auto' : 'auto 0') + '!important}' : '')
       + (B.preset === 'custom' ? CUSTOM_CSS : RECIPES[B.preset]);
   }
 
@@ -6363,7 +6655,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
       st.id = MARKER + '-load-style';
       (document.head || document.documentElement).appendChild(st);
     }
-    var ICON = '[data-chat-loading-icon="true"]';
+    var ICON = ${JSON.stringify(activity)};
     var size = Math.max(10, Math.min(28, Math.round(L.size || 16)));
     var css = '';
     // Sweep any injected pixel grids from a previous classic run first \u2014
@@ -6436,7 +6728,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // does not carry one yet. Idempotent; called on every applyLoadLook pass and
   // from the rAF-coalesced MutationObserver (React recreates the row per turn).
   function zbLdMount() {
-    var icons = document.querySelectorAll('[data-chat-loading-icon="true"]');
+    var icons = document.querySelectorAll(${JSON.stringify(activity)});
     for (var ii = 0; ii < icons.length; ii++) {
       var host = icons[ii];
       if (host.querySelector('.' + MARKER + '-ld-grid')) continue;
@@ -6775,8 +7067,8 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM)}
   // Scene videos are never persisted: the src is a serve URL and the loop
   // file itself would blow the quota.
   try {
-    localStorage.setItem(MARKER + ':css', ${JSON.stringify(payload.css)});
-    localStorage.setItem(MARKER + ':wallpaper', ${JSON.stringify(payload.wallpaperDataUri ?? "")});
+    localStorage.setItem(MARKER + ':css', CSS_TEXT);
+    localStorage.setItem(MARKER + ':wallpaper', WP_IMG);
   } catch (e) {}
   };
   var zbDisabled = function() {
@@ -6942,6 +7234,21 @@ function buildResetScript(marker = "zcode-beautify", opts = {}) {
   try { localStorage.removeItem(${JSON.stringify(marker)} + ':css'); } catch (e) {}
   try { localStorage.removeItem(${JSON.stringify(marker)} + ':wallpaper'); } catch (e) {}
   if (window.__zcodeBeautify) {
+    delete window.__zbThemeRuntime;
+    var perf = window.__zcodeBeautify;
+    if (perf.perfMo) perf.perfMo.disconnect();
+    if (perf.perfTimer) clearTimeout(perf.perfTimer);
+    if (perf.perfListener) {
+      window.removeEventListener('scroll', perf.perfListener, true);
+      window.removeEventListener('resize', perf.perfListener);
+    }
+    perf.perfListener = perf.perfMo = perf.perfTimer = null;
+    perf.perfBound = perf.perfOn = perf.uiReady = false;
+    document.querySelectorAll('[data-zb-cv="1"]').forEach(function(row) {
+      row.style.contentVisibility = '';
+      row.style.containIntrinsicSize = '';
+      row.removeAttribute('data-zb-cv');
+    });
     window.__zcodeBeautify.cssText = null; window.__zcodeBeautify.videoSrc = null;
     window.__zcodeBeautify.wpImg = null; window.__zcodeBeautify.finishFade = null;
     window.__zcodeBeautify.chatKey = null;
@@ -6977,6 +7284,11 @@ function buildResetScript(marker = "zcode-beautify", opts = {}) {
       clearInterval(window.__zcodeBeautify.tcGoalTimer);
       window.__zcodeBeautify.tcGoalTimer = null;
     }
+    if (window.__zcodeBeautify.tcGoalRetryTimer) clearTimeout(window.__zcodeBeautify.tcGoalRetryTimer);
+    window.__zcodeBeautify.tcGoalRetryTimer = null;
+    window.__zcodeBeautify.tcGoalRetry = null;
+    window.__zcodeBeautify.tcGoalBusy = null;
+    window.__zcodeBeautify.tcGoalQueued = false;
     window.__zcodeBeautify.tcObsStamp = null;
     // A startup waiter armed by a previous injection must die with this
     // generation: without this, disabling the plugin while the client is
@@ -9139,7 +9451,7 @@ var require_omggif = __commonJS({
         var min_code_size = 0;
         while (num_colors >>= 1) ++min_code_size;
         num_colors = 1 << min_code_size;
-        var delay = opts.delay === void 0 ? 0 : opts.delay;
+        var delay2 = opts.delay === void 0 ? 0 : opts.delay;
         var disposal = opts.disposal === void 0 ? 0 : opts.disposal;
         if (disposal < 0 || disposal > 3)
           throw new Error("Disposal out of range.");
@@ -9151,13 +9463,13 @@ var require_omggif = __commonJS({
           if (transparent_index < 0 || transparent_index >= num_colors)
             throw new Error("Transparent color index.");
         }
-        if (disposal !== 0 || use_transparency || delay !== 0) {
+        if (disposal !== 0 || use_transparency || delay2 !== 0) {
           buf[p2++] = 33;
           buf[p2++] = 249;
           buf[p2++] = 4;
           buf[p2++] = disposal << 2 | (use_transparency === true ? 1 : 0);
-          buf[p2++] = delay & 255;
-          buf[p2++] = delay >> 8 & 255;
+          buf[p2++] = delay2 & 255;
+          buf[p2++] = delay2 >> 8 & 255;
           buf[p2++] = transparent_index;
           buf[p2++] = 0;
         }
@@ -9299,7 +9611,7 @@ var require_omggif = __commonJS({
       }
       var no_eof = true;
       var frames = [];
-      var delay = 0;
+      var delay2 = 0;
       var transparent_index = null;
       var disposal = 0;
       var loop_count = null;
@@ -9331,7 +9643,7 @@ var require_omggif = __commonJS({
                 if (buf[p2++] !== 4 || buf[p2 + 4] !== 0)
                   throw new Error("Invalid graphics extension block.");
                 var pf1 = buf[p2++];
-                delay = buf[p2++] | buf[p2++] << 8;
+                delay2 = buf[p2++] | buf[p2++] << 8;
                 transparent_index = buf[p2++];
                 if ((pf1 & 1) === 0) transparent_index = null;
                 disposal = pf1 >> 2 & 7;
@@ -9390,7 +9702,7 @@ var require_omggif = __commonJS({
               data_length: p2 - data_offset,
               transparent_index,
               interlaced: !!interlace_flag,
-              delay,
+              delay: delay2,
               disposal
             });
             break;
@@ -13133,14 +13445,14 @@ var require_gifutil = __commonJS({
       jimpImage.bitmap.data = bitmapImageToShare.bitmap.data;
       return jimpImage;
     };
-    exports.write = function(path18, frames, spec, encoder) {
+    exports.write = function(path19, frames, spec, encoder) {
       encoder = encoder || defaultCodec;
-      const matches = path18.match(/\.[a-zA-Z]+$/);
+      const matches = path19.match(/\.[a-zA-Z]+$/);
       if (matches !== null && INVALID_SUFFIXES.includes(matches[0].toLowerCase())) {
-        throw new Error(`GIF '${path18}' has an unexpected suffix`);
+        throw new Error(`GIF '${path19}' has an unexpected suffix`);
       }
       return encoder.encodeGif(frames, spec).then((gif2) => {
-        return _writeBinary(path18, gif2.buffer).then(() => {
+        return _writeBinary(path19, gif2.buffer).then(() => {
           return gif2;
         });
       });
@@ -13212,9 +13524,9 @@ var require_gifutil = __commonJS({
         }
       }
     }
-    function _readBinary(path18) {
+    function _readBinary(path19) {
       return new Promise((resolve, reject) => {
-        fs18.readFile(path18, (err, buffer) => {
+        fs18.readFile(path19, (err, buffer) => {
           if (err) {
             return reject(err);
           }
@@ -13222,9 +13534,9 @@ var require_gifutil = __commonJS({
         });
       });
     }
-    function _writeBinary(path18, buffer) {
+    function _writeBinary(path19, buffer) {
       return new Promise((resolve, reject) => {
-        fs18.writeFile(path18, buffer, (err) => {
+        fs18.writeFile(path19, buffer, (err) => {
           if (err) {
             return reject(err);
           }
@@ -15235,9 +15547,9 @@ var require_decoder = __commonJS({
         return a2 < 0 ? 0 : a2 > 255 ? 255 : a2;
       }
       constructor.prototype = {
-        load: function load(path18) {
+        load: function load(path19) {
           var xhr = new XMLHttpRequest();
-          xhr.open("GET", path18, true);
+          xhr.open("GET", path19, true);
           xhr.responseType = "arraybuffer";
           xhr.onload = (function() {
             var data = new Uint8Array(xhr.response || xhr.mozResponseArrayBuffer);
@@ -26140,8 +26452,8 @@ var init_parseUtil = __esm({
     init_errors();
     init_en();
     makeIssue = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -26449,11 +26761,11 @@ var init_types2 = __esm({
     init_parseUtil();
     init_util();
     ParseInputLazyPath = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -30266,8 +30578,8 @@ var init_parseUtil2 = __esm({
     init_errors2();
     init_en2();
     makeIssue2 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -30575,11 +30887,11 @@ var init_types3 = __esm({
     init_parseUtil2();
     init_util2();
     ParseInputLazyPath2 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -35177,8 +35489,8 @@ var init_parseUtil3 = __esm({
     init_errors3();
     init_en3();
     makeIssue3 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -35486,11 +35798,11 @@ var init_types4 = __esm({
     init_parseUtil3();
     init_util3();
     ParseInputLazyPath3 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -39331,8 +39643,8 @@ var init_parseUtil4 = __esm({
     init_errors4();
     init_en4();
     makeIssue4 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -39640,11 +39952,11 @@ var init_types5 = __esm({
     init_parseUtil4();
     init_util4();
     ParseInputLazyPath4 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -43767,11 +44079,11 @@ var require_Mime = __commonJS({
         }
       }
     };
-    Mime.prototype.getType = function(path18) {
-      path18 = String(path18);
-      let last = path18.replace(/^.*[/\\]/, "").toLowerCase();
+    Mime.prototype.getType = function(path19) {
+      path19 = String(path19);
+      let last = path19.replace(/^.*[/\\]/, "").toLowerCase();
       let ext = last.replace(/^.*\./, "").toLowerCase();
-      let hasPath = last.length < path18.length;
+      let hasPath = last.length < path19.length;
       let hasDot = ext.length < last.length - 1;
       return (hasDot || !hasPath) && this._types[ext] || null;
     };
@@ -50309,8 +50621,8 @@ function isTokenizerStreamBoundsError(error) {
   }
   return /strtok3[/\\]lib[/\\]stream[/\\]/.test(error.stack);
 }
-async function fileTypeFromFile(path18, options) {
-  return new FileTypeParser2(options).fromFile(path18, options);
+async function fileTypeFromFile(path19, options) {
+  return new FileTypeParser2(options).fromFile(path19, options);
 }
 async function fileTypeFromStream(stream, options) {
   return new FileTypeParser2(options).fromStream(stream);
@@ -50341,9 +50653,9 @@ var init_file_type = __esm({
           }
         }
       }
-      async fromFile(path18) {
+      async fromFile(path19) {
         this.options.signal?.throwIfAborted();
-        const fileHandle = await fs3.open(path18, fileSystemConstants.O_RDONLY | fileSystemConstants.O_NONBLOCK);
+        const fileHandle = await fs3.open(path19, fileSystemConstants.O_RDONLY | fileSystemConstants.O_NONBLOCK);
         const fileStat = await fileHandle.stat();
         if (!fileStat.isFile()) {
           await fileHandle.close();
@@ -50352,7 +50664,7 @@ var init_file_type = __esm({
         const tokenizer = new FileTokenizer(fileHandle, {
           ...this.getTokenizerOptions(),
           fileInfo: {
-            path: path18,
+            path: path19,
             size: fileStat.size
           }
         });
@@ -50687,9 +50999,9 @@ function createJimp({ plugins: pluginsArg, formats: formatsArg } = {}) {
      * await image.write("test/output.png");
      * ```
      */
-    async write(path18, options) {
-      const mimeType = import_lite.default.getType(path18);
-      await writeFile(path18, await this.getBuffer(mimeType, options));
+    async write(path19, options) {
+      const mimeType = import_lite.default.getType(path19);
+      await writeFile(path19, await this.getBuffer(mimeType, options));
     }
     /**
      * Clone the image into a new Jimp instance.
@@ -51338,8 +51650,8 @@ var init_parseUtil5 = __esm({
     init_errors5();
     init_en5();
     makeIssue5 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -51647,11 +51959,11 @@ var init_types6 = __esm({
     init_parseUtil5();
     init_util6();
     ParseInputLazyPath5 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -56096,8 +56408,8 @@ var init_parseUtil6 = __esm({
     init_errors6();
     init_en6();
     makeIssue6 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -56405,11 +56717,11 @@ var init_types7 = __esm({
     init_parseUtil6();
     init_util7();
     ParseInputLazyPath6 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -60263,8 +60575,8 @@ var init_parseUtil7 = __esm({
     init_errors7();
     init_en7();
     makeIssue7 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -60572,11 +60884,11 @@ var init_types8 = __esm({
     init_parseUtil7();
     init_util8();
     ParseInputLazyPath7 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -64557,8 +64869,8 @@ var init_parseUtil8 = __esm({
     init_errors8();
     init_en8();
     makeIssue8 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -64866,11 +65178,11 @@ var init_types9 = __esm({
     init_parseUtil8();
     init_util9();
     ParseInputLazyPath8 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -68719,8 +69031,8 @@ var init_parseUtil9 = __esm({
     init_errors9();
     init_en9();
     makeIssue9 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -69028,11 +69340,11 @@ var init_types10 = __esm({
     init_parseUtil9();
     init_util10();
     ParseInputLazyPath9 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -72918,8 +73230,8 @@ var init_parseUtil10 = __esm({
     init_errors10();
     init_en10();
     makeIssue10 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -73227,11 +73539,11 @@ var init_types11 = __esm({
     init_parseUtil10();
     init_util11();
     ParseInputLazyPath10 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -77069,8 +77381,8 @@ var init_parseUtil11 = __esm({
     init_errors11();
     init_en11();
     makeIssue11 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -77378,11 +77690,11 @@ var init_types12 = __esm({
     init_parseUtil11();
     init_util12();
     ParseInputLazyPath11 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -81455,8 +81767,8 @@ var init_parseUtil12 = __esm({
     init_errors12();
     init_en12();
     makeIssue12 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -81764,11 +82076,11 @@ var init_types13 = __esm({
     init_parseUtil12();
     init_util13();
     ParseInputLazyPath12 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -85625,8 +85937,8 @@ var init_parseUtil13 = __esm({
     init_errors13();
     init_en13();
     makeIssue13 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -85934,11 +86246,11 @@ var init_types14 = __esm({
     init_parseUtil13();
     init_util14();
     ParseInputLazyPath13 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -89952,8 +90264,8 @@ var init_parseUtil14 = __esm({
     init_errors14();
     init_en14();
     makeIssue14 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -90261,11 +90573,11 @@ var init_types16 = __esm({
     init_parseUtil14();
     init_util15();
     ParseInputLazyPath14 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -94229,8 +94541,8 @@ var init_parseUtil15 = __esm({
     init_errors15();
     init_en15();
     makeIssue15 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -94538,11 +94850,11 @@ var init_types17 = __esm({
     init_parseUtil15();
     init_util16();
     ParseInputLazyPath15 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -101279,8 +101591,8 @@ var init_parseUtil16 = __esm({
     init_errors16();
     init_en16();
     makeIssue16 = (params) => {
-      const { data, path: path18, errorMaps, issueData } = params;
-      const fullPath = [...path18, ...issueData.path || []];
+      const { data, path: path19, errorMaps, issueData } = params;
+      const fullPath = [...path19, ...issueData.path || []];
       const fullIssue = {
         ...issueData,
         path: fullPath
@@ -101588,11 +101900,11 @@ var init_types18 = __esm({
     init_parseUtil16();
     init_util17();
     ParseInputLazyPath16 = class {
-      constructor(parent, value, path18, key) {
+      constructor(parent, value, path19, key) {
         this._cachedPath = [];
         this.parent = parent;
         this.data = value;
-        this._path = path18;
+        this._path = path19;
         this._key = key;
       }
       get path() {
@@ -116565,7 +116877,7 @@ var init_material_color_utilities = __esm({
 });
 
 // dist/core/monet.js
-async function loadWallpaper(imagePath, maxDimension = MAX_WIDTH) {
+async function loadWallpaper(imagePath, maxDimension = MAX_WIDTH, includeDataUri = true, analysis) {
   const decodeOpts = {
     "image/jpeg": { maxMemoryUsageInMB: 1024 },
     "image/png": { maxMemoryUsageInMB: 1024 },
@@ -116584,9 +116896,11 @@ async function loadWallpaper(imagePath, maxDimension = MAX_WIDTH) {
     const scale = maxDimension / Math.max(width, height);
     image2.resize({ w: Math.round(width * scale), h: Math.round(height * scale) });
   }
-  const sourceArgb = extractSourceColor(image2.bitmap);
-  const theme = themeFromSourceColor(sourceArgb);
-  const focus = analyzeFocus(image2.bitmap);
+  const sourceArgb = analysis?.sourceArgb ?? extractSourceColor(image2.bitmap);
+  const theme = analysis?.theme ?? themeFromSourceColor(sourceArgb);
+  const focus = analysis?.focus ?? analyzeFocus(image2.bitmap);
+  if (!includeDataUri)
+    return { sourceArgb, theme, focus };
   const jpeg2 = await image2.getBuffer("image/jpeg", { quality: JPEG_QUALITY });
   const dataUri = `data:image/jpeg;base64,${jpeg2.toString("base64")}`;
   return { dataUri, sourceArgb, theme, focus };
@@ -116695,21 +117009,112 @@ var init_monet = __esm({
   }
 });
 
+// dist/core/codexTheme.js
+function buildCodexOverrides(theme, opts) {
+  return `:root,:host{${codexRows(theme, "light", opts).join("")}}
+html[data-theme=dark],html.dark{${codexRows(theme, "dark", opts).join("")}}`;
+}
+function buildCodexTransparency(opts) {
+  return `:root,:host{${codexTransparencyRows("light", opts).join("")}}
+html[data-theme=dark],html.dark{${codexTransparencyRows("dark", opts).join("")}}`;
+}
+function codexTransparencyRows(mode, opts) {
+  const rgb = mode === "light" ? LIGHT_SCRIM : DARK_SCRIM;
+  const baseAlpha = 0.72;
+  const panelAlpha = 0.62;
+  const inputAlpha = 0.5;
+  return [
+    `--app-color-background-shell:transparent;`,
+    `--app-shell-panel-background:rgba(${rgb},${panelAlpha});`,
+    `--app-shell-sidebar-docked-background:rgba(${rgb},${panelAlpha});`,
+    `--color-background-composer-surface:rgba(${rgb},${inputAlpha});`,
+    `--color-background-user-message:rgba(${rgb},${baseAlpha});`,
+    `--color-token-bg-primary:rgba(${rgb},${baseAlpha});`,
+    `--color-token-main-surface-primary:rgba(${rgb},${baseAlpha});`,
+    opts.dim > 0 ? `--zcode-beautify-dim:${opts.dim / 100};` : ""
+  ].filter(Boolean);
+}
+function codexRows(theme, mode, opts) {
+  const scheme = mode === "light" ? theme.schemes.light : theme.schemes.dark;
+  const tones = mode === "light" ? LIGHT_SURFACE_TONES : DARK_SURFACE_TONES;
+  const neutral = theme.palettes.neutral;
+  const color = (argb, alpha = 1) => argbToCss(argb, alpha);
+  const baseAlpha = opts.wallpaperVisible ? 0.72 : 1;
+  const panelAlpha = opts.wallpaperVisible ? 0.62 : 1;
+  const inputAlpha = opts.wallpaperVisible ? 0.5 : 1;
+  return [
+    `--app-color-background-shell:${opts.wallpaperVisible ? "transparent" : color(scheme.surface)};`,
+    `--app-shell-panel-background:${color(neutral.tone(tones.low), panelAlpha)};`,
+    `--app-shell-sidebar-docked-background:${color(neutral.tone(tones.low), panelAlpha)};`,
+    `--color-background-composer-surface:${color(neutral.tone(tones.highest), inputAlpha)};`,
+    `--color-background-user-message:${color(neutral.tone(tones.container), baseAlpha)};`,
+    `--color-token-bg-primary:${color(neutral.tone(tones.container), baseAlpha)};`,
+    `--color-token-main-surface-primary:${color(neutral.tone(tones.lowest === 100 ? 98 : 6), baseAlpha)};`,
+    `--color-text-user-message:${color(scheme.onSurface)};`,
+    `--color-token-text-primary:${color(scheme.onSurface)};`,
+    `--color-token-text-secondary:${color(scheme.onSurfaceVariant)};`,
+    `--color-token-text-link:${color(scheme.primary)};`,
+    `--color-primary:${color(scheme.primary)};`,
+    `--color-on-primary:${color(scheme.onPrimary)};`,
+    `--color-foreground:${color(scheme.onSurface)};`,
+    `--color-surface:${color(neutral.tone(tones.lowest === 100 ? 98 : 6), baseAlpha)};`,
+    opts.dim > 0 ? `--zcode-beautify-dim:${opts.dim / 100};` : ""
+  ].filter(Boolean);
+}
+function codexPrismBridge(wallpaperVisible) {
+  const rows = [
+    `--app-color-background-shell:var(--color-background);`,
+    `--app-shell-panel-background:var(--color-sidebar);`,
+    `--app-shell-sidebar-docked-background:var(--color-sidebar);`,
+    `--color-background-composer-surface:var(--color-input);`,
+    `--color-background-user-message:var(--color-user-message-bubble);`,
+    `--color-text-user-message:var(--color-foreground);`,
+    `--color-token-bg-primary:var(--color-card);`,
+    `--color-token-main-surface-primary:var(--color-surface);`,
+    `--color-token-text-primary:var(--color-foreground);`,
+    `--color-token-text-secondary:var(--color-foreground-subtle);`,
+    `--color-token-text-link:var(--color-primary);`
+  ].join("");
+  const shell = wallpaperVisible ? `${PRISM_LIGHT},${PRISM_DARK}{--app-color-background-shell:transparent !important;--app-shell-panel-background:var(--color-sidebar) !important;}` : "";
+  return [
+    `${PRISM_LIGHT}{${rows}}`,
+    `${PRISM_DARK}{${rows}}`,
+    shell
+  ].filter(Boolean).join("\n");
+}
+var LIGHT_SURFACE_TONES, DARK_SURFACE_TONES, LIGHT_SCRIM, DARK_SCRIM, PRISM_LIGHT, PRISM_DARK;
+var init_codexTheme = __esm({
+  "dist/core/codexTheme.js"() {
+    "use strict";
+    init_monet();
+    LIGHT_SURFACE_TONES = { lowest: 100, low: 96, container: 94, high: 92, highest: 90 };
+    DARK_SURFACE_TONES = { lowest: 4, low: 10, container: 12, high: 17, highest: 22 };
+    LIGHT_SCRIM = "255,255,255";
+    DARK_SCRIM = "18,18,22";
+    PRISM_LIGHT = "html:not(.dark):not([data-theme=dark])";
+    PRISM_DARK = "html.dark,html[data-theme=dark]";
+  }
+});
+
 // dist/core/tokens.js
 function buildVariableOverrides(theme, opts) {
   if (target().tokens === "wb")
     return buildWorkbuddyOverrides(theme, opts);
+  if (target().tokens === "codex")
+    return buildCodexOverrides(theme, opts);
   return `${rootBlock(theme, opts)}
 .dark{${tokenRows(theme, "dark", opts).join("")}}`;
 }
 function buildTransparencyOverrides(opts) {
   if (target().tokens === "wb")
     return buildWorkbuddyTransparency(opts);
+  if (target().tokens === "codex")
+    return buildCodexTransparency(opts);
   return `:root,:host{${transparencyRows("light", opts).join("")}}
 .dark{${transparencyRows("dark", opts).join("")}}`;
 }
 function transparencyRows(mode, opts) {
-  const rgb = mode === "light" ? LIGHT_SCRIM : DARK_SCRIM;
+  const rgb = mode === "light" ? LIGHT_SCRIM2 : DARK_SCRIM2;
   const baseAlpha = 0.72;
   const panelAlpha = 0.62;
   const inputAlpha = 0.5;
@@ -116738,7 +117143,7 @@ function rootBlock(theme, opts) {
 }
 function tokenRows(theme, mode, opts) {
   const s2 = mode === "light" ? theme.schemes.light : theme.schemes.dark;
-  const t2 = mode === "light" ? LIGHT_SURFACE_TONES : DARK_SURFACE_TONES;
+  const t2 = mode === "light" ? LIGHT_SURFACE_TONES2 : DARK_SURFACE_TONES2;
   const n2 = theme.palettes.neutral;
   const A2 = (argb, alpha = 1) => argbToCss(argb, alpha);
   const baseAlpha = opts.wallpaperVisible ? 0.72 : 1;
@@ -116820,7 +117225,7 @@ function wbRows(theme, mode, opts) {
   const s2 = mode === "light" ? theme.schemes.light : theme.schemes.dark;
   const n2 = theme.palettes.neutral;
   const p2 = theme.palettes.primary;
-  const t2 = mode === "light" ? LIGHT_SURFACE_TONES : DARK_SURFACE_TONES;
+  const t2 = mode === "light" ? LIGHT_SURFACE_TONES2 : DARK_SURFACE_TONES2;
   const A2 = (argb, alpha = 1) => argbToCss(argb, alpha);
   const tone = (v, alpha = 1) => A2(n2.tone(v), alpha);
   const wall = opts.wallpaperVisible;
@@ -116924,18 +117329,105 @@ function wbRows(theme, mode, opts) {
     opts.dim > 0 ? `--zcode-beautify-dim:${opts.dim / 100};` : ""
   ].filter(Boolean);
 }
-var LIGHT_SURFACE_TONES, DARK_SURFACE_TONES, LIGHT_SCRIM, DARK_SCRIM, WB_LIGHT, WB_DARK;
+var LIGHT_SURFACE_TONES2, DARK_SURFACE_TONES2, LIGHT_SCRIM2, DARK_SCRIM2, WB_LIGHT, WB_DARK;
 var init_tokens = __esm({
   "dist/core/tokens.js"() {
     "use strict";
     init_monet();
     init_target();
-    LIGHT_SURFACE_TONES = { lowest: 100, low: 96, container: 94, high: 92, highest: 90 };
-    DARK_SURFACE_TONES = { lowest: 4, low: 10, container: 12, high: 17, highest: 22 };
-    LIGHT_SCRIM = "255,255,255";
-    DARK_SCRIM = "18,18,22";
+    init_codexTheme();
+    LIGHT_SURFACE_TONES2 = { lowest: 100, low: 96, container: 94, high: 92, highest: 90 };
+    DARK_SURFACE_TONES2 = { lowest: 4, low: 10, container: 12, high: 17, highest: 22 };
+    LIGHT_SCRIM2 = "255,255,255";
+    DARK_SCRIM2 = "18,18,22";
     WB_LIGHT = 'html[data-theme="light"],html.cb-light,:root';
     WB_DARK = 'html[data-theme="dark"],html.cb-dark,html.dark,body.dark,.dark';
+  }
+});
+
+// dist/core/codexBridge.js
+import path2 from "node:path";
+import { pathToFileURL } from "node:url";
+function codexFileUrl(file) {
+  const url = pathToFileURL(path2.resolve(file));
+  if (url.host)
+    throw new Error("Codex media must be on a local drive");
+  return "app://fs/@fs" + url.pathname.replace(/['()]/g, (character) => "%" + character.charCodeAt(0).toString(16));
+}
+async function attachCodexPanel(conn, port, token) {
+  if (!token)
+    throw new Error("Panel token is missing");
+  const origin = "http://127.0.0.1:" + port;
+  conn.on("Runtime.bindingCalled", async ({ name, payload, executionContextId }) => {
+    if (name !== PANEL_BINDING || typeof payload !== "string" || payload.length > 48 * 1024 * 1024)
+      return;
+    let request;
+    try {
+      request = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    if (!request || request.token !== token || !Number.isSafeInteger(request.id) || !["GET", "POST"].includes(request.method) || typeof request.path !== "string" || !/^\/api\/[a-z0-9/-]+(?:\?[^#]*)?$/i.test(request.path) || request.body != null && typeof request.body !== "string")
+      return;
+    let status = 503, text = "";
+    try {
+      const response = await fetch(origin + request.path, {
+        method: request.method,
+        redirect: "error",
+        signal: AbortSignal.timeout(12e4),
+        headers: { "X-Beautify-Token": token, "Content-Type": "application/json" },
+        body: request.method === "POST" ? request.body : void 0
+      });
+      status = response.status;
+      text = await response.text();
+    } catch {
+    }
+    await conn.send("Runtime.evaluate", {
+      contextId: executionContextId,
+      expression: "window.__codexBeautifyReply?.(" + JSON.stringify([request.id, status, text]) + ")"
+    }).catch(() => {
+    });
+  });
+  await conn.send("Runtime.enable");
+  await conn.send("Runtime.addBinding", { name: PANEL_BINDING });
+}
+function codexPanelTransport(dir) {
+  return `
+  var cbRoot = ${JSON.stringify(codexFileUrl(dir))};
+  var cbPending = new Map();
+  var cbSeq = 0;
+  window.__codexBeautifyReply = function(reply) {
+    var done = cbPending.get(reply[0]);
+    if (done) done(new Response(reply[2], {status: reply[1]}));
+  };
+  function codexRequest(path, opts) {
+    return new Promise(function(resolve,reject) {
+      var id = ++cbSeq;
+      var timeout = setTimeout(function(){ cbPending.delete(id); reject(Error('Panel timed out')); }, 125000);
+      cbPending.set(id, function(response){ clearTimeout(timeout); cbPending.delete(id); resolve(response); });
+      try {
+        window.__codexBeautifyRequest(JSON.stringify({id:id,token:TOKEN,path:path,method:opts.method || 'GET',body:opts.body}));
+      } catch (error) { clearTimeout(timeout); cbPending.delete(id); reject(error); }
+    });
+  }
+  function codexMedia(url) {
+    if (!url || url.startsWith('app://fs/@fs/')) return url;
+    var bits = new URL(url).pathname.split('/');
+    if (bits[1] !== 'media' || bits.length !== 4) return '';
+    var name = bits[3];
+    if (bits[2] === 'lib') return cbRoot + '/' + name;
+    if (bits[2] === 'scene' || bits[2] === 'poster') {
+      return cbRoot + '/scenes/' + name.split('.')[0] + (bits[2] === 'scene' ? '/loop.mp4' : '/poster.jpg');
+    }
+    return '';
+  }`;
+}
+var PANEL_BINDING, codexPanelProbe;
+var init_codexBridge = __esm({
+  "dist/core/codexBridge.js"() {
+    "use strict";
+    PANEL_BINDING = "__codexBeautifyRequest";
+    codexPanelProbe = `Boolean(document.querySelector("#zcode-beautify-panel-root #zb-fab") && typeof window.${PANEL_BINDING} === "function" && typeof window.__codexBeautifyReply === "function")`;
   }
 });
 
@@ -116955,7 +117447,7 @@ var VERSION, REPO_URL, FORK_URL, AUTHOR, LICENSE;
 var init_version = __esm({
   "dist/version.js"() {
     "use strict";
-    VERSION = "6.5.2";
+    VERSION = "6.5.3";
     REPO_URL = "https://github.com/Logocceai/zcode-beautify";
     FORK_URL = "https://github.com/Mc-GrowlR/zcode-beautify-for-wallpaper-engine";
     AUTHOR = "Mc-GrowlR";
@@ -116978,12 +117470,17 @@ __export(launch_exports, {
   launchApp: () => launchApp,
   launchZcode: () => launchZcode,
   loadConfig: () => loadConfig,
-  saveConfig: () => saveConfig
+  readStoredConfig: () => readStoredConfig,
+  saveConfig: () => saveConfig,
+  spawnDetached: () => spawnDetached,
+  updateConfig: () => updateConfig
 });
-import { execFile, spawn } from "node:child_process";
+import { execFile as execFile2, spawn } from "node:child_process";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import fs4 from "node:fs";
-import path2 from "node:path";
+import path3 from "node:path";
 function dataDir() {
   const t2 = target();
   for (const name of t2.dataDirEnvVars) {
@@ -116994,88 +117491,136 @@ function dataDir() {
   return t2.defaultDataDir();
 }
 function configFile() {
-  return path2.join(dataDir(), "config.json");
+  return path3.join(dataDir(), "config.json");
+}
+function readStoredConfig(file) {
+  try {
+    const stored = JSON.parse(fs4.readFileSync(file, "utf8"));
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      throw new Error(`Expected a configuration object in ${file}`);
+    }
+    return stored;
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return {};
+    throw error;
+  }
 }
 function loadConfig() {
+  const file = configFile();
   try {
-    return JSON.parse(fs4.readFileSync(configFile(), "utf8"));
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      try {
-        fs4.copyFileSync(configFile(), configFile() + `.corrupt-${Date.now().toString(36)}`);
-      } catch {
-      }
+    return readStoredConfig(file);
+  } catch {
+    try {
+      fs4.copyFileSync(file, file + `.corrupt-${Date.now().toString(36)}`);
+    } catch {
     }
     return {};
   }
 }
-function withConfigLock(fn) {
-  const lock = configFile() + ".lock";
-  fs4.mkdirSync(dataDir(), { recursive: true });
-  const deadline = Date.now() + 1500;
-  let fd = null;
+function recoverConfigLock(lock) {
+  try {
+    const status = fs4.lstatSync(lock);
+    const stale = Date.now() - status.mtimeMs > CONFIG_ORPHAN_MS;
+    if (status.isFile() && stale && status.size === 0) {
+      fs4.unlinkSync(lock);
+      return;
+    }
+    if (!status.isDirectory())
+      return;
+    const owners = fs4.readdirSync(lock);
+    if (!owners.length && stale)
+      fs4.rmdirSync(lock);
+    for (const owner of owners) {
+      const match = /^(\d+)-[a-f0-9-]{36}\.tmp$/.exec(owner);
+      if (!match)
+        continue;
+      try {
+        process.kill(Number(match[1]), 0);
+      } catch (error) {
+        if (error.code !== "ESRCH")
+          continue;
+        fs4.unlinkSync(path3.join(lock, owner));
+        fs4.rmdirSync(lock);
+      }
+    }
+  } catch (error) {
+    const code = error.code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EISDIR")
+      throw error;
+  }
+}
+function writeConfig(produce) {
+  const file = configFile();
+  const lock = file + ".lock";
+  const owner = `${process.pid}-${randomUUID()}.tmp`;
+  const staged = path3.join(lock, owner);
+  fs4.mkdirSync(path3.dirname(file), { recursive: true });
+  const deadline = performance.now() + CONFIG_LOCK_WAIT_MS;
+  let sleeper;
   for (; ; ) {
     try {
-      fd = fs4.openSync(lock, "wx");
+      fs4.mkdirSync(lock);
       break;
-    } catch {
-      try {
-        const age = Date.now() - fs4.statSync(lock).mtimeMs;
-        if (age > 5e3) {
-          fs4.rmSync(lock, { force: true });
-          continue;
-        }
-      } catch {
-      }
-      if (Date.now() > deadline)
-        return fn();
-      const waitMs = Date.now();
-      while (Date.now() - waitMs < 20) {
-      }
+    } catch (error) {
+      if (error.code !== "EEXIST")
+        throw error;
+      const left = deadline - performance.now();
+      if (left <= 0)
+        throw new Error(`Timed out waiting for configuration lock: ${lock}`);
+      recoverConfigLock(lock);
+      sleeper ??= new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(sleeper, 0, 0, Math.min(20, left));
     }
   }
+  let stagedExists = false;
   try {
-    return fn();
+    fs4.writeFileSync(staged, "", { flag: "wx", mode: 384 });
+    stagedExists = true;
+    const owners = fs4.readdirSync(lock);
+    if (owners.length !== 1 || owners[0] !== owner)
+      throw new Error("Configuration lock ownership changed");
+    const config = produce(file);
+    fs4.writeFileSync(staged, JSON.stringify(config, null, 2), { flag: "r+" });
+    fs4.renameSync(staged, file);
+    stagedExists = false;
+    return config;
   } finally {
-    try {
-      fs4.closeSync(fd);
-    } catch {
+    if (stagedExists) {
+      try {
+        fs4.unlinkSync(staged);
+      } catch {
+      }
     }
     try {
-      fs4.rmSync(lock, { force: true });
+      fs4.rmdirSync(lock);
     } catch {
     }
   }
 }
+function updateConfig(update) {
+  return writeConfig((file) => update(readStoredConfig(file)));
+}
 function saveConfig(config) {
-  fs4.mkdirSync(dataDir(), { recursive: true });
-  withConfigLock(() => {
-    const file = configFile();
-    const tmp = file + ".tmp";
-    fs4.writeFileSync(tmp, JSON.stringify(config, null, 2));
-    fs4.renameSync(tmp, file);
-  });
+  writeConfig(() => config);
 }
 function experimentalEnabled(cfg = loadConfig()) {
   return cfg.experimental?.enabled === true;
 }
 function ensureExperimentalGate() {
   const cfg = loadConfig();
-  if (cfg.experimental)
+  const needsMigration = (stored) => !stored.experimental && PRIOR_USE_KEYS.some((key) => stored[key] !== void 0);
+  if (!needsMigration(cfg))
     return cfg;
-  const used = PRIOR_USE_KEYS.some((k) => cfg[k] !== void 0);
-  if (!used)
-    return cfg;
-  const migrated = {
-    ...cfg,
-    experimental: { enabled: true, migrated: true, consentVersion: VERSION }
-  };
   try {
-    saveConfig(migrated);
+    return updateConfig((stored) => {
+      if (!needsMigration(stored))
+        return stored;
+      return { ...stored, experimental: { enabled: true, migrated: true, consentVersion: VERSION } };
+    });
   } catch {
     return cfg;
   }
-  return migrated;
 }
 function findAppExecutable(t2 = target()) {
   return findExecutable(t2);
@@ -117083,6 +117628,8 @@ function findAppExecutable(t2 = target()) {
 async function isAppProcessRunning(t2 = target()) {
   try {
     if (process.platform === "win32") {
+      if (t2.id === "codex")
+        return (await Promise.resolve().then(() => (init_codexWindows(), codexWindows_exports))).isCodexDesktopRunning();
       const { stdout: stdout2 } = await execFileAsync("tasklist", ["/NH", "/FI", `IMAGENAME eq ${t2.exeName}`]);
       return stdout2.toLowerCase().includes(t2.exeName.toLowerCase());
     }
@@ -117098,12 +117645,27 @@ function appSpawnEnv(env = process.env) {
   delete out.ELECTRON_RUN_AS_NODE;
   return out;
 }
-async function launchApp(port, t2 = target()) {
-  const { listTargets: listTargets2 } = await Promise.resolve().then(() => (init_cdp(), cdp_exports));
+async function spawnDetached(stage, exe, args, options) {
   try {
-    await listTargets2(port);
+    const child = spawn(exe, args, { ...options, detached: true, windowsHide: true });
+    await once(child, "spawn");
+    child.unref();
+    return child;
+  } catch (cause) {
+    const err = cause;
+    const code = err.code && !err.message.includes(err.code) ? ` (${err.code})` : "";
+    const hint = /\\chatgpt-desktop\.exe$/i.test(exe) ? " Check chatgpt-desktop.exe in Windows Settings > Apps > Advanced app settings > App execution aliases." : "";
+    throw new Error(`Failed to start ${stage} [${exe}]${code}: ${err.message}.${hint}`, { cause });
+  }
+}
+async function launchApp(port, t2 = target()) {
+  const { listTargets: listTargets2, pickRendererTargets: pickRendererTargets2 } = await Promise.resolve().then(() => (init_cdp(), cdp_exports));
+  const existing = await listTargets2(port).catch(() => null);
+  if (existing) {
+    if (t2.id === "codex" && !pickRendererTargets2(existing, t2).length) {
+      throw new Error("CDP port " + port + " has no Codex desktop renderer.");
+    }
     return { started: false, reason: "already-running-with-cdp" };
-  } catch {
   }
   const exe = findAppExecutable(t2);
   if (!exe) {
@@ -117114,18 +117676,15 @@ async function launchApp(port, t2 = target()) {
   if (await isAppProcessRunning(t2)) {
     return { started: false, reason: "running-without-cdp" };
   }
-  const child = spawn(exe, [`--remote-debugging-port=${port}`, ...t2.launchArgs], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    env: appSpawnEnv()
-  });
-  child.unref();
+  const entry = process.platform === "win32" && t2.id === "codex" ? codexWindowsLaunchPath(exe) : exe;
+  const child = await spawnDetached(`${t2.appName} desktop`, entry, [`--remote-debugging-port=${port}`, ...t2.launchArgs], { stdio: "ignore", env: appSpawnEnv() });
   let up = false;
   for (let i2 = 0; i2 < 40; i2++) {
     await new Promise((r2) => setTimeout(r2, 500));
     try {
-      await listTargets2(port);
+      const pages = await listTargets2(port);
+      if (t2.id === "codex" && !pickRendererTargets2(pages, t2).length)
+        continue;
       up = true;
       break;
     } catch {
@@ -117133,25 +117692,29 @@ async function launchApp(port, t2 = target()) {
   }
   if (!up) {
     try {
-      child.kill();
+      if (t2.id !== "codex")
+        child.kill();
     } catch {
     }
-    throw new Error(`${t2.appName} was started but no CDP endpoint appeared. Another instance may already be running without the debug port \u2014 quit ${t2.appName} completely and run \`zcode-beautify launch\` again.`);
+    throw new Error(`${t2.appName} was started but no CDP endpoint appeared. Another instance may already be running without the debug port \u2014 quit ${t2.appName} completely and run \`${serviceName(t2)} launch\` again.`);
   }
   await new Promise((r2) => setTimeout(r2, 2e3));
   try {
     await listTargets2(port);
   } catch {
-    throw new Error("CDP came up but closed again immediately \u2014 a running instance took over via the single-instance lock. Quit the app completely and run `zcode-beautify launch` again.");
+    throw new Error("CDP came up but closed again immediately \u2014 a running instance took over via the single-instance lock. Quit the app completely and run `" + serviceName(t2) + " launch` again.");
   }
   return { started: true };
 }
-var PRIOR_USE_KEYS, findZcodeExecutable, execFileAsync, isZcodeProcessRunning, launchZcode;
+var CONFIG_LOCK_WAIT_MS, CONFIG_ORPHAN_MS, PRIOR_USE_KEYS, findZcodeExecutable, execFileAsync, isZcodeProcessRunning, launchZcode;
 var init_launch = __esm({
   "dist/core/launch.js"() {
     "use strict";
+    init_codexWindows();
     init_target();
     init_version();
+    CONFIG_LOCK_WAIT_MS = 1500;
+    CONFIG_ORPHAN_MS = 5e3;
     PRIOR_USE_KEYS = [
       "wallpaperPath",
       "sceneHash",
@@ -117164,7 +117727,7 @@ var init_launch = __esm({
       "dayNight"
     ];
     findZcodeExecutable = findAppExecutable;
-    execFileAsync = promisify(execFile);
+    execFileAsync = promisify(execFile2);
     isZcodeProcessRunning = isAppProcessRunning;
     launchZcode = launchApp;
   }
@@ -117184,6 +117747,7 @@ __export(inject_exports, {
   applyToZCode: () => applyToZCode,
   buildInjectScript: () => buildInjectScript,
   buildPayload: () => buildPayload,
+  isLibraryWallpaperPath: () => isLibraryWallpaperPath,
   loadWallpaper: () => loadWallpaper,
   normalizeBubbleLook: () => normalizeBubbleLook,
   normalizeChatLoadLook: () => normalizeChatLoadLook,
@@ -117194,8 +117758,9 @@ __export(inject_exports, {
   resetZCode: () => resetZCode,
   resolveSpinnerImageRef: () => resolveSpinnerImageRef
 });
+import { fileURLToPath } from "node:url";
 import fs5 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 function normalizeListPaging(raw) {
   const num = (v, dflt) => typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(LIST_PAGING_MAX, Math.round(v))) : dflt;
   const initial = typeof raw?.initial === "number" && Number.isFinite(raw.initial) && raw.initial >= 1 ? Math.min(LIST_PAGING_MAX, Math.round(raw.initial)) : 0;
@@ -117282,7 +117847,7 @@ function resolveSpinnerImageRef(ref, apiPort, mediaToken2) {
     return ref;
   let abs;
   try {
-    abs = path3.resolve(ref);
+    abs = path4.resolve(ref);
   } catch {
     return "";
   }
@@ -117294,17 +117859,19 @@ function resolveSpinnerImageRef(ref, apiPort, mediaToken2) {
   }
   if (!stat.isFile())
     return "";
-  const ext = path3.extname(abs).toLowerCase();
+  const ext = path4.extname(abs).toLowerCase();
   if (!SPINNER_MIME[ext])
     return "";
-  const dir = path3.resolve(dataDir()).toLowerCase();
-  const spinnerDir2 = path3.join(dir, "spinner").toLowerCase();
-  if (abs.toLowerCase().startsWith(spinnerDir2 + path3.sep)) {
-    const url = `http://127.0.0.1:${apiPort}/media/spinner/${encodeURIComponent(path3.basename(abs))}`;
+  const dir = path4.resolve(dataDir()).toLowerCase();
+  const spinnerDir2 = path4.join(dir, "spinner").toLowerCase();
+  if (target().id === "codex" && abs.toLowerCase().startsWith(dir + path4.sep))
+    return codexFileUrl(abs);
+  if (abs.toLowerCase().startsWith(spinnerDir2 + path4.sep)) {
+    const url = `http://127.0.0.1:${apiPort}/media/spinner/${encodeURIComponent(path4.basename(abs))}`;
     return mediaToken2 ? `${url}?t=${mediaToken2}` : url;
   }
-  if (abs.toLowerCase().startsWith(dir + path3.sep)) {
-    const url = `http://127.0.0.1:${apiPort}/media/lib/${encodeURIComponent(path3.basename(abs))}`;
+  if (abs.toLowerCase().startsWith(dir + path4.sep)) {
+    const url = `http://127.0.0.1:${apiPort}/media/lib/${encodeURIComponent(path4.basename(abs))}`;
     return mediaToken2 ? `${url}?t=${mediaToken2}` : url;
   }
   if (stat.size > SPINNER_FILE_MAX_BYTES) {
@@ -117324,11 +117891,18 @@ function activePlanTransition(rotation) {
   const plan = plans.find((p2) => p2.id === rotation?.activePlanId) ?? plans[0];
   return plan?.transition ?? "fade";
 }
+function isLibraryWallpaperPath(file) {
+  const name = path4.basename(file);
+  return !name.includes("..") && /^[^\\/:"<>|*?]+\.(jpe?g|png|webp|bmp)$/i.test(name) && path4.relative(dataDir(), path4.dirname(path4.resolve(file))) === "";
+}
 function buildPayload(config, assets, mediaToken2 = "") {
   const parts = [];
   const tok = mediaToken2 ? (u2) => `${u2}?t=${mediaToken2}` : (u2) => u2;
   const app = target();
   const chatUi = app.supportsChatUi;
+  if (app.id === "codex" && !config.prism?.enabled && (!assets || !config.monet)) {
+    parts.push(":root{--color-primary:var(--color-token-text-link,Highlight);--color-surface:var(--color-token-bg-primary,Canvas);--color-foreground:var(--color-token-text-primary,CanvasText)}");
+  }
   const prism = app.tokens === "wb" ? normalizePrism(void 0) : normalizePrism(config.prism);
   const prismOn = prism.enabled;
   const hasWallpaperLayer = Boolean(config.wallpaperVisible && (config.sceneVideoUrl || assets || config.wallpaperPath && fs5.existsSync(config.wallpaperPath)));
@@ -117336,9 +117910,18 @@ function buildPayload(config, assets, mediaToken2 = "") {
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
   const position = `${Math.round(focusX * 100)}% ${Math.round(focusY * 100)}%`;
+  if (app.id === "codex" && hasWallpaperLayer) {
+    parts.push(`html[data-codex-window-type], #root, [data-app-shell-frame],
+      [data-app-shell-page-surface="true"], [data-app-shell-surface-backing] {
+      --app-shell-page-window-fill: transparent !important;
+      background: transparent !important;
+    }`);
+    if (!assets && !prismOn)
+      parts.push(buildTransparencyOverrides({ dim: config.dim }));
+  }
   const rootSelector = app.tokens === "wb" ? "html, body, #root" : "html, body";
   parts.push(`
-${rootSelector} { background: transparent !important; }
+${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background: transparent !important; }"}
 #zcode-beautify-wallpaper {
   position: fixed;
   inset: 0;
@@ -117425,20 +118008,22 @@ ${rootSelector} { background: transparent !important; }
     parts.push(workbuddyComponentCss(componentLook));
   }
   if (prismOn) {
-    parts.push(buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim }));
+    const palette2 = buildPrismCss(prism, { wallpaperActive: hasWallpaperLayer, dim: config.dim });
+    parts.push(app.id === "codex" ? palette2.replaceAll("html:not(.dark):not(.theme-zai-dark)", "html:not(.dark):not([data-theme=dark])").replaceAll("html.dark,html.theme-zai-dark", "html.dark,html[data-theme=dark]") + codexPrismBridge(hasWallpaperLayer) : palette2);
   }
   let wallpaperDataUri;
   if (!config.sceneVideoUrl && config.wallpaperVisible) {
-    const p2 = path3.resolve(config.wallpaperPath ?? "").toLowerCase();
-    const dir = path3.resolve(dataDir()).toLowerCase();
-    if (p2.startsWith(dir + path3.sep) && /\.(jpe?g|png|webp|bmp)$/i.test(p2)) {
-      wallpaperDataUri = tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/lib/${encodeURIComponent(path3.basename(config.wallpaperPath))}`);
+    if (app.id === "codex" && assets?.dataUri && config.mediaType !== "video") {
+      wallpaperDataUri = assets.dataUri;
+    } else if (config.wallpaperPath && isLibraryWallpaperPath(config.wallpaperPath)) {
+      wallpaperDataUri = app.id === "codex" ? codexFileUrl(config.wallpaperPath) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/lib/${encodeURIComponent(path4.basename(config.wallpaperPath))}`);
     } else {
       wallpaperDataUri = assets?.dataUri;
     }
   }
-  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? tok(config.sceneVideoUrl) : void 0;
-  const posterSrc = videoSrc && config.sceneHash ? tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`) : void 0;
+  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "") ? path4.join(dataDir(), "scenes", config.sceneHash) : void 0;
+  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? sceneDir ? codexFileUrl(path4.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl) : void 0;
+  const posterSrc = videoSrc && config.sceneHash ? sceneDir ? codexFileUrl(path4.join(sceneDir, "poster.jpg")) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`) : void 0;
   const effectsCfg = normalizeWallpaperEffects(config.wallpaperEffects);
   const renderCfg = normalizeWallpaperRender(config.wallpaperRender);
   const hybridOn = config.hybridRender !== false;
@@ -117466,12 +118051,27 @@ ${rootSelector} { background: transparent !important; }
   for (let i2 = 0; i2 < seedSrc.length; i2++)
     seed = (seed ^ seedSrc.charCodeAt(i2)) * 16777619 >>> 0;
   const apiPortNow = config.apiPort ?? target().apiPort;
+  const kernel = (kind) => {
+    if (!effectsDecision.allow || !hybridOn)
+      return "";
+    const name = "particles-" + kind + ".wasm";
+    if (app.id !== "codex")
+      return tok(`http://127.0.0.1:${apiPortNow}/media/wasm/${name}`);
+    const here = path4.dirname(fileURLToPath(import.meta.url));
+    for (const dir of ["wasm", "../wasm", "../../dist/wasm"]) {
+      try {
+        return "data:application/wasm;base64," + fs5.readFileSync(path4.resolve(here, dir, name), "base64");
+      } catch {
+      }
+    }
+    return "";
+  };
   const wallpaperEffects = {
     ...effectsCfg,
     allow: effectsDecision.allow,
     code: effectsDecision.code || renderDecision.code,
-    simdUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-simd.wasm`) : "",
-    scalarUrl: effectsDecision.allow && hybridOn ? tok(`http://127.0.0.1:${apiPortNow}/media/wasm/particles-scalar.wasm`) : "",
+    simdUrl: kernel("simd"),
+    scalarUrl: kernel("scalar"),
     seed
   };
   const kenBurns = Boolean(config.kenBurns) && !videoSrc && config.blur === 0 && Boolean(wallpaperDataUri);
@@ -117492,6 +118092,11 @@ ${rootSelector} { background: transparent !important; }
       chatLoadLook.mode = "default";
   }
   const chatLook = chatUi ? normalizeChatLook(config.chatLook) : normalizeChatLook(void 0);
+  if (app.id === "codex") {
+    chatLook.sessionHover = 0;
+    chatLook.titleCites = 0;
+    chatLook.hideElapsedDecimal = 0;
+  }
   return {
     css: parts.join("\n"),
     wallpaperDataUri,
@@ -117510,11 +118115,11 @@ ${rootSelector} { background: transparent !important; }
     bubbleLook: chatUi ? normalizeBubbleLook(config.bubbleLook) : normalizeBubbleLook(void 0),
     componentLook,
     prism,
-    taskSpinnerLook: chatUi ? spinnerLook : normalizeTaskSpinnerLook(void 0),
+    taskSpinnerLook: app.id === "zcode" ? spinnerLook : normalizeTaskSpinnerLook(void 0),
     chatLoadLook: chatUi ? chatLoadLook : normalizeChatLoadLook(void 0),
     // 会话列表分页: ZCode-only (the virtual-project-tasks list does not exist
     // elsewhere); the disabled default keeps WorkBuddy untouched.
-    listPaging: chatUi ? normalizeListPaging(config.listPaging) : normalizeListPaging(void 0),
+    listPaging: app.id === "zcode" ? normalizeListPaging(config.listPaging) : normalizeListPaging(void 0),
     startupClean: config.startupClean !== false,
     chatUi,
     startupProbe: app.startupProbe,
@@ -117607,6 +118212,8 @@ var init_inject = __esm({
     init_tokens();
     init_prism();
     init_wallpaperRender();
+    init_codexBridge();
+    init_codexTheme();
     init_target();
     init_launch();
     init_bubbleLook();
@@ -117643,7 +118250,9 @@ var init_inject = __esm({
       ".avif": "image/avif"
     };
     DEFAULT_CONFIG = {
-      port: 9222,
+      get port() {
+        return target().cdpPort;
+      },
       experimental: { enabled: false },
       blur: 0,
       dim: 25,
@@ -117657,12 +118266,12 @@ var init_inject = __esm({
 
 // dist/core/wallpaperType.js
 import fs6 from "node:fs";
-import path4 from "node:path";
+import path5 from "node:path";
 function hasVideoExtension(name) {
-  return VIDEO_EXTENSIONS.has(path4.extname(name).toLowerCase());
+  return VIDEO_EXTENSIONS.has(path5.extname(name).toLowerCase());
 }
 function detectWallpaperType(input) {
-  const ext = path4.extname(input).toLowerCase();
+  const ext = path5.extname(input).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext))
     return "image";
   if (VIDEO_EXTENSIONS.has(ext))
@@ -117680,12 +118289,12 @@ function detectWallpaperType(input) {
   return detectDirectoryType(input);
 }
 function detectDirectoryType(dir) {
-  const project = readProjectJson(path4.join(dir, "project.json"));
+  const project = readProjectJson(path5.join(dir, "project.json"));
   const declared = typeof project?.type === "string" ? project.type.toLowerCase() : "";
   if (declared === "scene" || declared === "video" || declared === "web") {
     return declared;
   }
-  const entryExt = path4.extname(typeof project?.file === "string" ? project.file : "").toLowerCase();
+  const entryExt = path5.extname(typeof project?.file === "string" ? project.file : "").toLowerCase();
   if (SCENE_ENTRY_EXTENSIONS.has(entryExt))
     return "scene";
   if (VIDEO_EXTENSIONS.has(entryExt))
@@ -117711,13 +118320,13 @@ function detectFromDirectoryContents(dir) {
   let nested = [];
   if (entries.some((e2) => e2.toLowerCase() === "files")) {
     try {
-      nested = fs6.readdirSync(path4.join(dir, "files")).map((e2) => path4.join("files", e2));
+      nested = fs6.readdirSync(path5.join(dir, "files")).map((e2) => path5.join("files", e2));
     } catch {
     }
   }
   for (const name of [...entries, ...nested]) {
     const lower = name.toLowerCase();
-    const ext = path4.extname(lower);
+    const ext = path5.extname(lower);
     if (lower === "scene.pkg" || lower === "scene.json")
       return "scene";
     if (ext === ".html" || ext === ".htm")
@@ -117738,7 +118347,7 @@ var init_wallpaperType = __esm({
 });
 
 // dist/core/exec.js
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 function openFolderCommand(target2, platform = process.platform) {
   if (platform === "win32")
@@ -117751,15 +118360,15 @@ var execRaw, execFileP;
 var init_exec = __esm({
   "dist/core/exec.js"() {
     "use strict";
-    execRaw = promisify2(execFile2);
+    execRaw = promisify2(execFile3);
     execFileP = ((cmd, args, opts = {}) => execRaw(cmd, args, { windowsHide: true, ...opts }));
   }
 });
 
 // dist/core/dependencyCheck.js
 import fs7 from "node:fs";
-import { execFileSync as execFileSync2 } from "node:child_process";
-import path5 from "node:path";
+import { execFileSync as execFileSync3 } from "node:child_process";
+import path6 from "node:path";
 async function checkWallpaperEngine() {
   if (process.platform !== "win32") {
     return { ok: false, detail: "Wallpaper Engine is Windows-only" };
@@ -117771,7 +118380,7 @@ async function checkWallpaperEngine() {
   if (registry)
     return { ok: true, path: registry, detail: "detected via HKLM\\SOFTWARE\\Wallpaper Engine" };
   for (const candidate of steamLibraryCandidates()) {
-    const exe = path5.join(candidate, WE_EXE_RELATIVE);
+    const exe = path6.join(candidate, WE_EXE_RELATIVE);
     if (isFile(exe))
       return { ok: true, path: exe, detail: `detected via Steam library ${candidate}` };
   }
@@ -117867,7 +118476,7 @@ async function findWallpaperInRegistry() {
       const match = /\sInstallPath\s+REG_SZ\s+(.+)/.exec(stdout);
       const dir = match?.[1]?.trim();
       if (dir) {
-        const exe = path5.join(dir, "wallpaper64.exe");
+        const exe = path6.join(dir, "wallpaper64.exe");
         if (isFile(exe))
           return exe;
       }
@@ -117882,7 +118491,7 @@ function registrySteamPath() {
   registrySteamPathProbed = true;
   for (const key of ["HKCU\\Software\\Valve\\Steam", "HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam", "HKLM\\SOFTWARE\\Valve\\Steam"]) {
     try {
-      const out = execFileSync2("reg", ["query", key, "/v", "SteamPath"], { timeout: 4e3, encoding: "utf8" });
+      const out = execFileSync3("reg", ["query", key, "/v", "SteamPath"], { timeout: 4e3, encoding: "utf8" });
       const m = /SteamPath\s+REG_SZ\s+(\S+)/.exec(out);
       if (m?.[1]) {
         registrySteamPathCache = m[1];
@@ -117899,16 +118508,16 @@ function steamLibraryCandidates() {
     registrySteamPath(),
     "C:\\Program Files (x86)\\Steam",
     "C:\\Program Files\\Steam",
-    ...driveRoots().flatMap((d) => [path5.join(d, "Steam"), path5.join(d, "SteamLibrary")])
+    ...driveRoots().flatMap((d) => [path6.join(d, "Steam"), path6.join(d, "SteamLibrary")])
   ].filter((p2) => Boolean(p2));
   for (const root of vdfRoots) {
-    const vdf = path5.join(root, "steamapps", "libraryfolders.vdf");
+    const vdf = path6.join(root, "steamapps", "libraryfolders.vdf");
     for (const lib of parseVdfPaths(readFileSafe(vdf)))
       candidates.add(lib);
   }
   for (const drive of driveRoots()) {
     for (const name of ["SteamLibrary", "Steam", "Games\\Steam", "Program Files (x86)\\Steam"]) {
-      candidates.add(path5.join(drive, name));
+      candidates.add(path6.join(drive, name));
     }
   }
   return [...candidates];
@@ -117938,7 +118547,7 @@ function driveRoots() {
 async function ffmpegCandidates() {
   if (process.platform === "win32")
     return whereExecutable("ffmpeg");
-  return ffmpegSearchDirs(process.env.PATH).map((dir) => path5.join(dir, "ffmpeg"));
+  return ffmpegSearchDirs(process.env.PATH).map((dir) => path6.join(dir, "ffmpeg"));
 }
 async function whereExecutable(name) {
   try {
@@ -117983,7 +118592,7 @@ var init_dependencyCheck = __esm({
     "use strict";
     init_exec();
     exec = execFileP;
-    WE_EXE_RELATIVE = path5.join("steamapps", "common", "wallpaper_engine", "wallpaper64.exe");
+    WE_EXE_RELATIVE = path6.join("steamapps", "common", "wallpaper_engine", "wallpaper64.exe");
     MIN_FFMPEG_MAJOR = 5;
     registrySteamPathProbed = false;
   }
@@ -118187,9 +118796,9 @@ function Measure-Client([IntPtr]$h) {
 
 // dist/core/recorder.js
 import { mkdirSync, rmSync } from "node:fs";
-import path6 from "node:path";
+import path7 from "node:path";
 async function recordWindowBackground(handle, out, opts, ffmpeg) {
-  const seqDir = path6.join(path6.dirname(path6.resolve(out)), `seq-${process.pid}-${Date.now().toString(36)}`);
+  const seqDir = path7.join(path7.dirname(path7.resolve(out)), `seq-${process.pid}-${Date.now().toString(36)}`);
   mkdirSync(seqDir, { recursive: true });
   const frameMs = Math.max(20, Math.round(1e3 / opts.fps));
   const script = `
@@ -118250,7 +118859,7 @@ Write-Output $n`;
       "-framerate",
       String(opts.fps),
       "-i",
-      path6.join(seqDir, "f_%06d.png"),
+      path7.join(seqDir, "f_%06d.png"),
       "-vf",
       `scale=${outW}:${outH}`,
       "-c:v",
@@ -118272,7 +118881,7 @@ async function recordSceneWindow(handle, out, opts, ffmpegPath2) {
   const ffmpeg = ffmpegPath2 ?? (await checkFfmpeg()).path;
   if (!ffmpeg)
     throw new RecordError("ffmpeg not found \u2014 cannot record scene window");
-  mkdirSync(path6.dirname(path6.resolve(out)), { recursive: true });
+  mkdirSync(path7.dirname(path7.resolve(out)), { recursive: true });
   await recordWindowBackground(handle, out, {
     duration: opts.duration,
     fps: opts.fps,
@@ -118342,7 +118951,7 @@ var init_recorder = __esm({
 
 // dist/core/loopProcessor.js
 import { mkdirSync as mkdirSync2 } from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 async function makeSeamless(input, output, fadeSec, ffmpegPath2, options = {}) {
   const ffmpeg = ffmpegPath2 ?? (await checkFfmpeg()).path;
   if (!ffmpeg)
@@ -118370,7 +118979,7 @@ async function makeSeamless(input, output, fadeSec, ffmpegPath2, options = {}) {
     `[xfade][main]concat=n=2:v=1:a=0[joined]`,
     `[joined]${scale}format=yuv420p[out]`
   ].join(";");
-  mkdirSync2(path7.dirname(path7.resolve(output)), { recursive: true });
+  mkdirSync2(path8.dirname(path8.resolve(output)), { recursive: true });
   await exec4(ffmpeg, [
     "-y",
     "-hide_banner",
@@ -118428,12 +119037,12 @@ var init_loopProcessor = __esm({
 // dist/core/cacheManager.js
 import crypto from "node:crypto";
 import fs8 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 function scenesCacheRoot() {
-  return path8.join(dataDir(), "scenes");
+  return path9.join(dataDir(), "scenes");
 }
 function getCachePath(hash) {
-  return path8.join(scenesCacheRoot(), hash, "loop.mp4");
+  return path9.join(scenesCacheRoot(), hash, "loop.mp4");
 }
 function hasCache(hash) {
   try {
@@ -118465,7 +119074,7 @@ function enforceLimit(maxBytes) {
     return 0;
   }
   const sized = entries.filter((e2) => e2.isDirectory()).map((e2) => {
-    const dir = path8.join(root, e2.name);
+    const dir = path9.join(root, e2.name);
     try {
       return { dir, size: dirSize(dir), lru: lastUseMs(dir) };
     } catch {
@@ -118517,7 +119126,7 @@ function fingerprint(p2) {
         return;
       }
       for (const item of items) {
-        const childAbs = path8.join(abs, item.name);
+        const childAbs = path9.join(abs, item.name);
         const childRel = rel ? `${rel}/${item.name}` : item.name;
         if (item.isDirectory()) {
           walk(childAbs, childRel);
@@ -118561,7 +119170,7 @@ function dirSize(dir) {
       return;
     }
     for (const item of items) {
-      const child = path8.join(dir2, item.name);
+      const child = path9.join(dir2, item.name);
       if (item.isDirectory())
         walkSize(child);
       else if (item.isFile()) {
@@ -118587,12 +119196,12 @@ function lastUseMs(dir) {
   }
   for (const item of items) {
     try {
-      const st = fs8.statSync(path8.join(dir, item.name));
+      const st = fs8.statSync(path9.join(dir, item.name));
       consider(st);
       if (item.isDirectory()) {
-        for (const inner of fs8.readdirSync(path8.join(dir, item.name), { withFileTypes: true })) {
+        for (const inner of fs8.readdirSync(path9.join(dir, item.name), { withFileTypes: true })) {
           try {
-            consider(fs8.statSync(path8.join(dir, item.name, inner.name)));
+            consider(fs8.statSync(path9.join(dir, item.name, inner.name)));
           } catch {
           }
         }
@@ -118620,10 +119229,10 @@ __export(scenePipeline_exports, {
   resolveSceneInput: () => resolveSceneInput
 });
 import fs9 from "node:fs";
-import path9 from "node:path";
+import path10 from "node:path";
 function findVideoInDir(dir) {
   for (const subdir of ["", "files"]) {
-    const base = path9.join(dir, subdir);
+    const base = path10.join(dir, subdir);
     let entries;
     try {
       entries = fs9.readdirSync(base);
@@ -118632,7 +119241,7 @@ function findVideoInDir(dir) {
     }
     const hit = entries.find((e2) => hasVideoExtension(e2));
     if (hit)
-      return path9.join(base, hit);
+      return path10.join(base, hit);
   }
   return void 0;
 }
@@ -118647,11 +119256,11 @@ function resolveSceneInput(input) {
     return input;
   if (input.toLowerCase().endsWith(".pkg"))
     return input;
-  let dir = path9.dirname(path9.resolve(input));
+  let dir = path10.dirname(path10.resolve(input));
   for (let hop = 0; hop < 4; hop++) {
-    if (fs9.existsSync(path9.join(dir, "project.json")))
+    if (fs9.existsSync(path10.join(dir, "project.json")))
       return dir;
-    const parent = path9.dirname(dir);
+    const parent = path10.dirname(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -118696,7 +119305,7 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     fadeSec: opts.fadeSec
   });
   const loopPath = getCachePath(hash);
-  const posterPath = path9.join(path9.dirname(loopPath), "poster.jpg");
+  const posterPath = path10.join(path10.dirname(loopPath), "poster.jpg");
   if (hasCache(hash)) {
     onProgress("cache-hit", hash);
     touchCache(hash);
@@ -118719,7 +119328,7 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     onProgress("poster");
     await extractPoster(tmpLoop, posterPath, ffmpegPath2);
     onProgress("saving", hash);
-    fs9.mkdirSync(path9.dirname(loopPath), { recursive: true });
+    fs9.mkdirSync(path10.dirname(loopPath), { recursive: true });
     fs9.renameSync(tmpLoop, loopPath);
     const blackness = await analyzeBlackness(loopPath, ffmpegPath2);
     enforceLimit(opts.maxCacheBytes);
@@ -118731,13 +119340,13 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     if (fs9.statSync(pkgPath).isDirectory()) {
       let declared;
       try {
-        declared = JSON.parse(fs9.readFileSync(path9.join(pkgPath, "project.json"), "utf8")).file;
+        declared = JSON.parse(fs9.readFileSync(path10.join(pkgPath, "project.json"), "utf8")).file;
       } catch {
       }
-      const name = declared && /\.pkg$/i.test(declared) && fs9.existsSync(path9.join(pkgPath, declared)) ? declared : fs9.readdirSync(pkgPath).find((e2) => /\.pkg$/i.test(e2));
+      const name = declared && /\.pkg$/i.test(declared) && fs9.existsSync(path10.join(pkgPath, declared)) ? declared : fs9.readdirSync(pkgPath).find((e2) => /\.pkg$/i.test(e2));
       if (!name)
         throw new SceneImportError(`No scene.pkg inside: ${pkgPath}`);
-      pkgFile = path9.join(pkgPath, name);
+      pkgFile = path10.join(pkgPath, name);
     }
   } catch (err) {
     if (err instanceof SceneImportError)
@@ -118754,8 +119363,8 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
         throw new SceneWindowBlackError("\u7A97\u53E3\u6E32\u67D3\u672A\u9644\u7740(\u9884\u68C0\u5E27\u5168\u9ED1)");
       }
       onProgress("recording", `${opts.duration}s @ ${opts.fps}fps`);
-      const rawPath2 = path9.join(path9.dirname(loopPath), `raw-${Date.now()}.mp4`);
-      fs9.mkdirSync(path9.dirname(rawPath2), { recursive: true });
+      const rawPath2 = path10.join(path10.dirname(loopPath), `raw-${Date.now()}.mp4`);
+      fs9.mkdirSync(path10.dirname(rawPath2), { recursive: true });
       await recordSceneWindow(handle, rawPath2, { duration: opts.duration, fps: opts.fps, outWidth: opts.width, outHeight: opts.height }, ffmpegPath2);
       return { rawPath: rawPath2 };
     } finally {
@@ -118797,7 +119406,7 @@ async function importScene(pkgPath, onProgress = () => void 0, options = {}, ffm
     onProgress("poster");
     await extractPoster(tmpLoop, posterPath, ffmpegPath2);
     onProgress("saving", hash);
-    fs9.mkdirSync(path9.dirname(loopPath), { recursive: true });
+    fs9.mkdirSync(path10.dirname(loopPath), { recursive: true });
     fs9.renameSync(tmpLoop, loopPath);
     fs9.rmSync(rawPath, { force: true });
     enforceLimit(opts.maxCacheBytes);
@@ -118814,7 +119423,7 @@ async function extractPoster(loopFile, posterPath, ffmpegPath2) {
   const ffmpeg = ffmpegPath2 ?? (await checkFfmpeg()).path;
   if (!ffmpeg)
     throw new SceneImportError("ffmpeg not found");
-  fs9.mkdirSync(path9.dirname(path9.resolve(posterPath)), { recursive: true });
+  fs9.mkdirSync(path10.dirname(path10.resolve(posterPath)), { recursive: true });
   await execFileP(ffmpeg, [
     "-y",
     "-loglevel",
@@ -118880,13 +119489,40 @@ __export(session_exports, {
   resetAppearance: () => resetAppearance
 });
 import fs10 from "node:fs";
-import path10 from "node:path";
+import path11 from "node:path";
+async function notifyCodexService(config, action = "refresh") {
+  if (target().id !== "codex")
+    return;
+  const token = serveMediaToken();
+  if (!token)
+    return;
+  const api = "http://127.0.0.1:" + (config.apiPort ?? target().apiPort);
+  try {
+    const health = await fetch(api + "/api/health", { signal: AbortSignal.timeout(1200), redirect: "error" });
+    const info = await health.json();
+    if (info.service !== "codex-beautify" || info.cdpPort !== (config.port ?? target().cdpPort))
+      return;
+    const response = await fetch(api + "/api/" + action, {
+      method: "POST",
+      headers: { "X-Beautify-Token": token },
+      redirect: "error",
+      signal: AbortSignal.timeout(15e3)
+    });
+    if (response.ok)
+      return Number((await response.json()).windows ?? 0);
+  } catch {
+    return void 0;
+  }
+}
+async function applyStored(config) {
+  return await notifyCodexService(config) || applyToZCode(config, await buildPayloadFromConfig(config));
+}
 async function reapplyStored() {
   const config = mergedConfig();
-  return applyToZCode(config, await buildPayloadFromConfig(config));
+  return applyStored(config);
 }
 async function applyWallpaper(imagePath, opts) {
-  const abs = path10.resolve(imagePath);
+  const abs = path11.resolve(imagePath);
   if (!fs10.existsSync(abs))
     throw new Error(`Image not found: ${abs}`);
   const kind = detectWallpaperType(abs);
@@ -118895,20 +119531,21 @@ async function applyWallpaper(imagePath, opts) {
     return { windows: result.windows, config: result.config };
   }
   const stored = loadConfig();
-  const config = { ...baseConfig(opts, stored), mediaType: "image", sceneHash: void 0 };
+  const config = { ...baseConfig(opts, stored), mediaType: "image", sceneHash: void 0, sceneVideoUrl: void 0 };
   fs10.mkdirSync(dataDir(), { recursive: true });
-  const dest = path10.join(dataDir(), "wallpaper" + path10.extname(abs).toLowerCase());
+  const dest = path11.join(dataDir(), "wallpaper" + path11.extname(abs).toLowerCase());
   if (dest !== abs)
     fs10.copyFileSync(abs, dest);
+  config.wallpaperPath = dest;
   const assets = await loadWallpaper(dest);
   const payload = buildPayload(config, assets, serveMediaToken());
-  saveConfig({ ...config, wallpaperPath: dest });
-  const windows = await applyToZCode(config, payload);
+  saveConfig(config);
+  const windows = await notifyCodexService(config) || await applyToZCode(config, payload);
   return { windows, config };
 }
 function serveMediaToken() {
   try {
-    return fs10.readFileSync(path10.join(dataDir(), "serve.token"), "utf8").trim();
+    return fs10.readFileSync(path11.join(dataDir(), "serve.token"), "utf8").trim();
   } catch {
     return "";
   }
@@ -118917,7 +119554,7 @@ async function applyColorsOnly(opts) {
   const stored = loadConfig();
   const config = baseConfig(opts, stored);
   saveConfig(config);
-  return applyToZCode(config, await buildPayloadFromConfig(config));
+  return applyStored(config);
 }
 function baseConfig(opts, stored) {
   return {
@@ -118958,7 +119595,7 @@ function baseConfig(opts, stored) {
   };
 }
 async function applySceneWallpaper(scenePath, opts = {}) {
-  const abs = path10.resolve(scenePath);
+  const abs = path11.resolve(scenePath);
   const { importScene: importScene2 } = await Promise.resolve().then(() => (init_scenePipeline(), scenePipeline_exports));
   const scene = await importScene2(abs, opts.onProgress ?? (() => void 0));
   const stored = loadConfig();
@@ -118976,30 +119613,33 @@ async function applySceneWallpaper(scenePath, opts = {}) {
   };
   saveConfig(next);
   if (!served) {
-    console.warn("scene loop stored, but serve is not running \u2014 applying the poster frame as a static wallpaper.\nRun `zcode-beautify serve --detach` and `refresh_theme` to enable motion.");
+    console.warn("scene loop stored, but serve is not running \u2014 applying the poster frame as a static wallpaper.\nRun `" + serviceName() + " serve --detach` and `refresh_theme` to enable motion.");
     const assets = await loadWallpaper(scene.posterPath);
     const payload = buildPayload({ ...next, sceneVideoUrl: void 0 }, assets, serveMediaToken());
     const windows2 = await applyToZCode({ ...next, sceneVideoUrl: void 0 }, payload);
     return { windows: windows2, config: next, scene, served: false };
   }
-  const windows = await applyToZCode(next, await buildPayloadFromConfig(next));
+  const windows = await applyStored(next);
   return { windows, config: next, scene, served: true };
 }
 async function isServeAlive(apiPort) {
   try {
     const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`, { signal: AbortSignal.timeout(1200) });
     const body = await res.json();
-    return body?.service === "zcode-beautify" && (body.target ?? "zcode") === target().id;
+    return body?.service === serviceName() && (body.target ?? "zcode") === target().id;
   } catch {
     return false;
   }
 }
 async function resetAppearance(port) {
   const stored = loadConfig();
-  await resetZCode(port ?? stored.port ?? DEFAULT_CONFIG.port);
+  const cleared = await notifyCodexService({ ...stored, port: port ?? stored.port }, "reset");
+  if (cleared !== void 0)
+    return cleared;
+  await resetZCode(port ?? stored.port ?? target().cdpPort);
   if (stored.wallpaperPath && fs10.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
     fs10.mkdirSync(dataDir(), { recursive: true });
-    fs10.writeFileSync(path10.join(dataDir(), "config.backup.json"), JSON.stringify(stored));
+    fs10.writeFileSync(path11.join(dataDir(), "config.backup.json"), JSON.stringify(stored));
   }
   saveConfig({
     ...stored,
@@ -119014,7 +119654,7 @@ async function resetAppearance(port) {
 async function buildPayloadFromConfig(config) {
   let assets;
   if (config.mediaType === "video" && config.wallpaperPath && fs10.existsSync(config.wallpaperPath)) {
-    const posterPath = path10.join(path10.dirname(config.wallpaperPath), "poster.jpg");
+    const posterPath = path11.join(path11.dirname(config.wallpaperPath), "poster.jpg");
     if (fs10.existsSync(posterPath)) {
       assets = await loadWallpaper(posterPath);
     }
@@ -119046,6 +119686,120 @@ var init_session = __esm({
   }
 });
 
+// dist/core/codexInstallation.js
+var codexInstallation_exports = {};
+__export(codexInstallation_exports, {
+  codexService: () => codexService,
+  diagnoseCodex: () => diagnoseCodex,
+  installationId: () => installationId,
+  waitForCodexPanel: () => waitForCodexPanel
+});
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+function installationId(cliPath = process.argv[1]) {
+  const resolved = realpathSync.native(cliPath);
+  return createHash("sha256").update(process.platform === "win32" ? resolved.toLowerCase() : resolved).digest("hex");
+}
+function connectionRefused(error) {
+  if (!(error instanceof Error))
+    return false;
+  return error.code === "ECONNREFUSED" || connectionRefused(error.cause);
+}
+function checkPorts(port, apiPort) {
+  if (port === apiPort || ![port, apiPort].every((value) => Number.isInteger(value) && value >= 1 && value <= 65535)) {
+    throw new Error("\u8C03\u8BD5\u548C\u8BBE\u7F6E\u670D\u52A1\u5FC5\u987B\u4F7F\u7528\u4E0D\u540C\u7684\u6709\u6548\u7AEF\u53E3\uFF081\u201365535\uFF09\u3002");
+  }
+}
+async function codexService(port, apiPort) {
+  checkPorts(port, apiPort);
+  let health;
+  try {
+    const response = await fetch(`http://127.0.0.1:${apiPort}/api/health`, {
+      signal: AbortSignal.timeout(1500),
+      redirect: "error"
+    });
+    if (!response.ok)
+      throw new Error("HTTP " + response.status);
+    health = await response.json();
+  } catch (error) {
+    if (connectionRefused(error))
+      return void 0;
+    throw new Error(`\u8BBE\u7F6E\u7AEF\u53E3 ${apiPort} \u65E0\u6CD5\u901A\u8FC7\u5065\u5EB7\u68C0\u67E5\uFF0C\u8BF7\u68C0\u67E5\u7AEF\u53E3\u5360\u7528\u3002`);
+  }
+  if (health?.service !== "codex-beautify" || health.target !== "codex" || health.ok !== true || !Number.isSafeInteger(health.pid) || health.pid < 1) {
+    throw new Error(`\u7AEF\u53E3 ${apiPort} \u4E0D\u662F\u53EF\u7528\u7684 Codex \u7F8E\u5316\u670D\u52A1\uFF0C\u8BF7\u68C0\u67E5\u7AEF\u53E3\u8BBE\u7F6E\uFF0C\u4E0D\u8981\u7EC8\u6B62\u4E0D\u660E\u8FDB\u7A0B\u3002`);
+  }
+  const retry = "\u8BF7\u5148\u9000\u51FA\u5DF2\u786E\u8BA4\u7684\u65E7\u7F8E\u5316\u670D\u52A1\uFF0C\u518D\u4ECE\u300CCodex \u7F8E\u5316\u7248\u300D\u542F\u52A8\u3002";
+  if (health.cdpPort !== port || health.apiPort !== apiPort) {
+    throw new Error(`\u670D\u52A1\u7AEF\u53E3\u4E0D\u7B26\uFF0C\u5E94\u4E3A\u8C03\u8BD5 ${port}\u3001\u8BBE\u7F6E ${apiPort}\u3002\u8BF7\u6838\u5BF9\u914D\u7F6E\u3002`);
+  }
+  if (health.version !== VERSION)
+    throw new Error(`\u8FD0\u884C\u4E2D\u7684\u670D\u52A1\u4E0E\u672C\u5305 v${VERSION} \u7248\u672C\u4E0D\u540C\u3002${retry}`);
+  if (!health.installationId)
+    throw new Error(`\u65E7\u7248\u670D\u52A1\u65E0\u6CD5\u786E\u8BA4\u9762\u677F\u72B6\u6001\uFF08PID ${health.pid}\uFF09\u3002${retry}`);
+  if (health.installationId !== installationId())
+    throw new Error(`\u670D\u52A1\u6765\u81EA\u53E6\u4E00\u5B89\u88C5\u76EE\u5F55\uFF08PID ${health.pid}\uFF09\u3002${retry}`);
+  if (!Number.isSafeInteger(health.panelCount) || health.panelCount < 0)
+    throw new Error("\u670D\u52A1\u672A\u8FD4\u56DE\u6709\u6548\u7684\u9762\u677F\u72B6\u6001\u3002");
+  return health.panelCount;
+}
+async function rendererCount(port) {
+  try {
+    return pickRendererTargets(await listTargets(port)).length;
+  } catch (error) {
+    if (connectionRefused(error))
+      return void 0;
+    throw new Error(`\u8C03\u8BD5\u7AEF\u53E3 ${port} \u65E0\u6CD5\u8FD4\u56DE\u6709\u6548\u7684\u7A97\u53E3\u5217\u8868\uFF0C\u8BF7\u68C0\u67E5\u7AEF\u53E3\u5360\u7528\u3002`);
+  }
+}
+async function diagnoseCodex(port, apiPort) {
+  checkPorts(port, apiPort);
+  console.log(`Codex \u7F8E\u5316 v${VERSION} \xB7 \u8C03\u8BD5 ${port} \xB7 \u8BBE\u7F6E ${apiPort}`);
+  const [windows, panels] = await Promise.allSettled([rendererCount(port), codexService(port, apiPort)]);
+  if (panels.status === "rejected")
+    console.error(panels.reason.message);
+  else
+    console.log(panels.value === void 0 ? "\u7F8E\u5316\u670D\u52A1\uFF1A\u672A\u542F\u52A8\u3002" : "\u7F8E\u5316\u670D\u52A1\uFF1A\u7248\u672C\u548C\u5B89\u88C5\u76EE\u5F55\u5339\u914D\u3002");
+  if (windows.status === "rejected")
+    console.error(windows.reason.message);
+  else if (windows.value === void 0) {
+    console.log(`\u8C03\u8BD5\u7AEF\u53E3 ${port} \u672A\u5F00\u542F\u3002\u82E5 Codex \u6B63\u5728\u666E\u901A\u6A21\u5F0F\u8FD0\u884C\uFF0C\u8BF7\u4FDD\u5B58\u5DE5\u4F5C\u3001\u5B8C\u5168\u9000\u51FA\uFF08\u542B\u6258\u76D8\uFF09\uFF0C\u518D\u7528\u300CCodex \u7F8E\u5316\u7248\u300D\u542F\u52A8\u3002`);
+  } else if (!windows.value) {
+    console.log("\u8C03\u8BD5\u7AEF\u53E3\u5B58\u5728\uFF0C\u4F46\u672A\u627E\u5230 Codex \u4E3B\u7A97\u53E3\u3002\u8BF7\u6253\u5F00\u804A\u5929\u7A97\u53E3\u540E\u91CD\u8BD5\u3002");
+  } else {
+    console.log(`\u8C03\u8BD5\u8FDE\u63A5\uFF1A\u5DF2\u53D1\u73B0 ${windows.value} \u4E2A Codex \u4E3B\u7A97\u53E3\u3002`);
+  }
+  if (windows.status === "rejected" || panels.status === "rejected")
+    return 1;
+  if (windows.value && panels.value) {
+    console.log(`\u5DF2\u786E\u8BA4 ${panels.value} \u4E2A\u7A97\u53E3\u52A0\u8F7D\u4E86\u672C\u5305\u9762\u677F\u3002\u6309 Alt+B \u6253\u5F00\u8BBE\u7F6E\u3002`);
+    return 0;
+  }
+  if (windows.value)
+    console.log("\u5C1A\u672A\u786E\u8BA4\u9762\u677F\u3002\u8BF7\u8FD0\u884C node dist/cli.js start\u3002");
+  return 2;
+}
+async function waitForCodexPanel(port, apiPort) {
+  const deadline = Date.now() + 15e3;
+  while (Date.now() < deadline) {
+    const panels = await codexService(port, apiPort);
+    if (panels && await rendererCount(port)) {
+      console.log(`\u5DF2\u786E\u8BA4 ${panels} \u4E2A\u7A97\u53E3\u52A0\u8F7D\u4E86\u672C\u5305\u9762\u677F\u3002\u6309 Alt+B \u6253\u5F00\u8BBE\u7F6E\u3002`);
+      return;
+    }
+    await delay(500);
+  }
+  throw new Error("\u7B49\u5F85\u9762\u677F\u786E\u8BA4\u8D85\u65F6\u3002\u8BF7\u6253\u5F00 Codex \u4E3B\u7A97\u53E3\uFF0C\u518D\u8FD0\u884C node dist/cli.js doctor \u68C0\u67E5\u3002");
+}
+var init_codexInstallation = __esm({
+  "dist/core/codexInstallation.js"() {
+    "use strict";
+    init_version();
+    init_cdp();
+  }
+});
+
 // dist/core/launchers.js
 var launchers_exports = {};
 __export(launchers_exports, {
@@ -119053,7 +119807,7 @@ __export(launchers_exports, {
   psScript: () => psScript,
   repairLaunchers: () => repairLaunchers
 });
-import { execFile as execFile3 } from "node:child_process";
+import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
 function psScript(port, dryRun, registryKeys = DEFAULT_REGISTRY_KEYS, shortcutMatch = "*ZCode.exe", exeName = "ZCode.exe", action = "add") {
   return `
@@ -119186,6 +119940,8 @@ foreach ($k in $keys) {
 }
 async function repairLaunchers(opts) {
   const dryRun = opts.dryRun ?? false;
+  if (target().id === "codex")
+    return { supported: false, dryRun, fixes: [] };
   const action = opts.action ?? "add";
   if (process.platform !== "win32") {
     return {
@@ -119226,7 +119982,7 @@ var init_launchers = __esm({
   "dist/core/launchers.js"() {
     "use strict";
     init_target();
-    execFileAsync2 = promisify3(execFile3);
+    execFileAsync2 = promisify3(execFile4);
     DEFAULT_REGISTRY_KEYS = [
       "HKCU:\\Software\\Classes\\zcode\\shell\\open\\command",
       "HKCU:\\Software\\Classes\\Directory\\shell\\ZCode.OpenInZCode\\command",
@@ -119246,7 +120002,7 @@ __export(experimental_exports, {
 });
 import { spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync2, readFileSync } from "node:fs";
-import path11 from "node:path";
+import path12 from "node:path";
 function spawnServeDetached(apiPort, cliJs) {
   fetch(`http://127.0.0.1:${apiPort}/api/health`, { signal: AbortSignal.timeout(1500) }).then((r2) => {
     if (!r2.ok)
@@ -119254,12 +120010,12 @@ function spawnServeDetached(apiPort, cliJs) {
     return r2.json();
   }).then((body) => {
     const h = body;
-    if (h?.service !== "zcode-beautify" || (h.target ?? "zcode") !== target().id) {
+    if (h?.service !== serviceName() || (h.target ?? "zcode") !== target().id) {
       throw new Error("foreign service");
     }
   }).catch(() => {
     try {
-      const childEnv = { ...process.env };
+      const childEnv = { ...process.env, BEAUTIFY_TARGET: target().id };
       spawn3(process.execPath, [cliJs, "serve", "--detach", "--api-port", String(apiPort)], {
         detached: true,
         stdio: "ignore",
@@ -119288,7 +120044,7 @@ async function teardownLive() {
   const cfg = loadConfig();
   const port = cfg.port ?? target().cdpPort;
   try {
-    const tokenFile = path11.join(dataDir(), "serve.token");
+    const tokenFile = path12.join(dataDir(), "serve.token");
     if (existsSync2(tokenFile)) {
       const token = readFileSync(tokenFile, "utf8").trim();
       const apiPort = cfg.apiPort ?? target().apiPort;
@@ -119341,948 +120097,6 @@ var init_experimental = __esm({
     init_launch();
     init_target();
     init_version();
-  }
-});
-
-// dist/core/overlay.js
-var overlay_exports = {};
-__export(overlay_exports, {
-  OVERLAY_LINE_RE: () => OVERLAY_LINE_RE,
-  PENDING_DEADLINE_MS: () => PENDING_DEADLINE_MS,
-  autoHealOverlay: () => autoHealOverlay,
-  buildPatchedAsar: () => buildPatchedAsar,
-  defaultPluginRoot: () => defaultPluginRoot,
-  finalizePending: () => finalizePending,
-  findAppAsar: () => findAppAsar,
-  hasOverlayLine: () => hasOverlayLine,
-  inspectAsar: () => inspectAsar,
-  installOverlay: () => installOverlay,
-  isAppRunning: () => isAppRunning,
-  overlayDir: () => overlayDir,
-  overlayInjectionLine: () => overlayInjectionLine,
-  overlayPaths: () => overlayPaths,
-  overlayStatus: () => overlayStatus,
-  readAsarFile: () => readAsarFile,
-  readAsarLayout: () => readAsarLayout,
-  readOverlayState: () => readOverlayState,
-  readPending: () => readPending,
-  removeOverlay: () => removeOverlay,
-  stripOverlayLine: () => stripOverlayLine,
-  syncRuntime: () => syncRuntime
-});
-import { createHash } from "node:crypto";
-import { execFileSync as execFileSync3, spawn as spawn4 } from "node:child_process";
-import fs11 from "node:fs";
-import path12 from "node:path";
-import { pathToFileURL } from "node:url";
-function overlayDir() {
-  const override = process.env.ZCODE_BEAUTIFY_OVERLAY_DIR?.trim();
-  return override ? path12.resolve(override) : path12.join(dataDir(), "overlay");
-}
-function overlayPaths() {
-  const dir = overlayDir();
-  return {
-    dir,
-    loader: path12.join(dir, "overlay-loader.cjs"),
-    cli: path12.join(dir, "beautify-cli.mjs"),
-    monitor: path12.join(dir, "overlay-monitor.cjs"),
-    state: path12.join(dir, "overlay.json"),
-    pending: path12.join(dir, "overlay-pending.json"),
-    optOut: path12.join(dir, ".plugin-overlay-optout"),
-    log: path12.join(dir, "overlay.log"),
-    lock: path12.join(dir, "overlay-install.lock"),
-    autoHealStamp: path12.join(dir, "autoheal.stamp")
-  };
-}
-function findAppAsar(app = target()) {
-  const envName = app.id === "zcode" ? "ZCODE_BEAUTIFY_ASAR" : "WORKBUDDY_BEAUTIFY_ASAR";
-  const override = process.env[envName]?.trim();
-  if (override)
-    return path12.resolve(override);
-  const exe = findExecutable(app);
-  if (!exe) {
-    const hint = process.platform === "darwin" ? `set ${app.macExeEnvVar} to ${app.appName}.app` : `set ${app.exeEnvVars[0]} (or install the client)`;
-    throw new Error(`${app.appName} executable not found; ${hint} and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
-  }
-  const exeDir = path12.dirname(exe);
-  if (process.platform === "darwin" && app.id === "zcode") {
-    return path12.resolve(exeDir, "..", "Resources", "app.asar");
-  }
-  return path12.join(exeDir, "resources", "app.asar");
-}
-function defaultPluginRoot() {
-  const env = process.env.ZCODE_BEAUTIFY_PLUGIN_ROOT?.trim();
-  if (env && fs11.existsSync(path12.join(env, "runtime", "overlay-loader.cjs")))
-    return path12.resolve(env);
-  const starts = [];
-  if (process.argv[1])
-    starts.push(path12.dirname(path12.resolve(process.argv[1])));
-  starts.push(process.cwd());
-  for (const start of starts) {
-    let dir = start;
-    for (let i2 = 0; i2 < 8; i2++) {
-      if (fs11.existsSync(path12.join(dir, "runtime", "overlay-loader.cjs")))
-        return dir;
-      const parent = path12.dirname(dir);
-      if (parent === dir)
-        break;
-      dir = parent;
-    }
-  }
-  throw new Error("cannot locate the zcode-beautify plugin root (runtime/overlay-loader.cjs missing); pass --plugin-root <dir>");
-}
-function readExact(fd, length, position) {
-  const buf = Buffer.alloc(length);
-  let done = 0;
-  while (done < length) {
-    const n2 = fs11.readSync(fd, buf, done, length - done, position + done);
-    if (n2 <= 0)
-      throw new Error(`unexpected end of file at byte ${position + done}`);
-    done += n2;
-  }
-  return buf;
-}
-function writeAll(fd, buf) {
-  let done = 0;
-  while (done < buf.length)
-    done += fs11.writeSync(fd, buf, done, buf.length - done);
-}
-function nodeAt(header, filePath) {
-  let cur = { files: header.files };
-  for (const segment of filePath.split("/").filter(Boolean)) {
-    cur = cur?.files?.[segment];
-    if (!cur)
-      return void 0;
-  }
-  return cur;
-}
-function flatten(node, prefix = "") {
-  const out = [];
-  for (const [name, child] of Object.entries(node.files ?? {})) {
-    const p2 = `${prefix}/${name}`;
-    if (child && typeof child === "object" && child.files)
-      out.push(...flatten(child, p2));
-    else
-      out.push({ path: p2, node: child });
-  }
-  return out;
-}
-function readInlineFile(fd, layout, node) {
-  if (node.unpacked)
-    throw new Error("file is unpacked; not inside app.asar");
-  const size = Number(node.size);
-  const offset = Number(node.offset);
-  if (!Number.isFinite(size) || !Number.isFinite(offset) || size < 0 || offset < 0) {
-    throw new Error(`invalid asar file entry (size=${String(node.size)}, offset=${String(node.offset)})`);
-  }
-  return readExact(fd, size, layout.dataStart + offset);
-}
-function readAsarLayout(fd) {
-  const head = readExact(fd, 16, 0);
-  const prefix = head.readUInt32LE(0);
-  const headerSize = head.readUInt32LE(4);
-  const stringSize = head.readUInt32LE(8);
-  const jsonSize = head.readUInt32LE(12);
-  if (prefix !== 4)
-    throw new Error(`not an Electron asar (pickle prefix ${prefix})`);
-  if (headerSize < 8 || jsonSize === 0 || jsonSize > MAX_HEADER || stringSize < jsonSize + 4) {
-    throw new Error(`unsupported asar header (header=${headerSize}, string=${stringSize}, json=${jsonSize})`);
-  }
-  if (headerSize !== stringSize + 4) {
-    throw new Error(`unsupported asar header layout (header=${headerSize}, string=${stringSize})`);
-  }
-  let header;
-  try {
-    header = JSON.parse(readExact(fd, jsonSize, 16).toString("utf8"));
-  } catch (err) {
-    throw new Error(`cannot parse app.asar header: ${err.message}`);
-  }
-  if (!header || typeof header !== "object" || !header.files)
-    throw new Error("app.asar header has no files map");
-  const packageNode = header.files["package.json"];
-  if (!packageNode || packageNode.unpacked || packageNode.link) {
-    throw new Error("app.asar root package.json is missing or unpacked");
-  }
-  let pkg;
-  try {
-    pkg = JSON.parse(readInlineFile(fd, { header, dataStart: 8 + headerSize, entryPath: "", entryNode: {} }, packageNode).toString("utf8"));
-  } catch (err) {
-    throw new Error(`cannot read app.asar package.json: ${err.message}`);
-  }
-  const main2 = typeof pkg.main === "string" ? pkg.main : "";
-  const entryPath = main2.replace(/^[.][\\/]+/, "").replace(/^[\\/]+/, "").replace(/\\/g, "/");
-  if (!entryPath || entryPath.split("/").includes(".."))
-    throw new Error(`app.asar package.json has an invalid main entry: ${main2 || "(empty)"}`);
-  const entryNode = nodeAt(header, entryPath);
-  if (!entryNode || entryNode.unpacked || entryNode.link)
-    throw new Error(`app.asar main entry ${entryPath} is missing or unpacked`);
-  if (typeof entryNode.size !== "number")
-    throw new Error(`app.asar main entry ${entryPath} has no size`);
-  return { header, dataStart: 8 + headerSize, entryPath, entryNode };
-}
-function readAsarFile(asarPath, filePath) {
-  const fd = fs11.openSync(asarPath, "r");
-  try {
-    const layout = readAsarLayout(fd);
-    const node = nodeAt(layout.header, filePath.replace(/^\/+/, "").replace(/\\/g, "/"));
-    if (!node)
-      throw new Error(`file not found in app.asar: ${filePath}`);
-    return readInlineFile(fd, layout, node);
-  } finally {
-    try {
-      fs11.closeSync(fd);
-    } catch {
-    }
-  }
-}
-function overlayInjectionLine(loaderPath) {
-  const url = pathToFileURL(loaderPath).href;
-  return `
-;import(${JSON.stringify(url)}).then(() => null, (e) => console.error("[zcode-beautify] overlay load failed", e));`;
-}
-function stripOverlayLine(entry) {
-  return entry.toString("utf8").replace(OVERLAY_LINE_RE, "");
-}
-function hasOverlayLine(entry) {
-  OVERLAY_LINE_RE.lastIndex = 0;
-  return OVERLAY_LINE_RE.test(entry.toString("utf8"));
-}
-function inspectAsar(asarPath, loaderPath = overlayPaths().loader) {
-  const result = { asar: asarPath, exists: false, injected: false, current: false, loaderUrls: [] };
-  let fd;
-  try {
-    fd = fs11.openSync(asarPath, "r");
-    result.exists = true;
-    const layout = readAsarLayout(fd);
-    result.entryPath = layout.entryPath;
-    result.fileCount = flatten(layout.header).length;
-    const entry = readInlineFile(fd, layout, layout.entryNode).toString("utf8");
-    result.injected = hasOverlayLine(entry);
-    result.loaderUrls = [...entry.matchAll(/import\("([^"]*overlay-loader\.cjs)"\)/g)].map((m) => m[1]);
-    const wanted = pathToFileURL(path12.resolve(loaderPath)).href;
-    result.current = result.injected && result.loaderUrls.length > 0 && result.loaderUrls.every((u2) => u2 === wanted);
-  } catch (err) {
-    result.error = err.message;
-  } finally {
-    if (fd !== void 0) {
-      try {
-        fs11.closeSync(fd);
-      } catch {
-      }
-    }
-  }
-  return result;
-}
-function integrityFor(data) {
-  const blocks = [];
-  for (let i2 = 0; i2 < data.length; i2 += BLOCK) {
-    blocks.push(createHash("sha256").update(data.subarray(i2, Math.min(i2 + BLOCK, data.length))).digest("hex"));
-  }
-  return {
-    algorithm: "SHA256",
-    hash: createHash("sha256").update(data).digest("hex"),
-    blockSize: BLOCK,
-    blocks
-  };
-}
-function fileStamp(file) {
-  const st = fs11.statSync(file);
-  return { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, dev: st.dev };
-}
-function sameStamp(a2, b) {
-  return a2.size === b.size && a2.mtimeMs === b.mtimeMs && a2.ino === b.ino && a2.dev === b.dev;
-}
-function copyRange(src, dst, start, length, buf) {
-  let done = 0;
-  while (done < length) {
-    const want = Math.min(buf.length, length - done);
-    const n2 = fs11.readSync(src, buf, 0, want, start + done);
-    if (n2 <= 0)
-      throw new Error(`unexpected end of source asar at byte ${start + done}`);
-    let written = 0;
-    while (written < n2)
-      written += fs11.writeSync(dst, buf, written, n2 - written);
-    done += n2;
-  }
-}
-function buildPatchedAsar(srcPath, dstPath, mode, loaderPath) {
-  const before = fileStamp(srcPath);
-  const src = fs11.openSync(srcPath, "r");
-  let dst;
-  try {
-    const layout = readAsarLayout(src);
-    const oldEntry = readInlineFile(src, layout, layout.entryNode);
-    const stripped = stripOverlayLine(oldEntry);
-    const newEntry = Buffer.from(mode === "install" ? stripped + overlayInjectionLine(loaderPath) : stripped, "utf8");
-    const header = JSON.parse(JSON.stringify(layout.header));
-    const entryNode = nodeAt(header, layout.entryPath);
-    if (!entryNode)
-      throw new Error(`main entry ${layout.entryPath} vanished from the cloned header`);
-    entryNode.size = newEntry.length;
-    entryNode.integrity = integrityFor(newEntry);
-    const files = flatten(header).filter((f2) => !f2.node.unpacked && !f2.node.link).sort((a2, b) => Number(a2.node.offset ?? 0) - Number(b.node.offset ?? 0));
-    if (files.length === 0)
-      throw new Error("app.asar has no inline files");
-    let offset = 0;
-    const plan = [];
-    for (const file of files) {
-      const isEntry = file.path === `/${layout.entryPath}`;
-      const size = isEntry ? newEntry.length : Number(file.node.size);
-      const srcOffset = Number(file.node.offset ?? 0);
-      if (!Number.isFinite(size) || size < 0 || !Number.isFinite(srcOffset) || srcOffset < 0) {
-        throw new Error(`invalid asar file entry: ${file.path}`);
-      }
-      file.node.offset = String(offset);
-      plan.push({ path: file.path, node: file.node, srcOffset, size, replaced: isEntry ? newEntry : void 0 });
-      offset += size;
-    }
-    const headerJson = Buffer.from(JSON.stringify(header), "utf8");
-    const stringSize = Math.ceil((headerJson.length + 4) / ALIGN) * ALIGN;
-    const headerSize = stringSize + 4;
-    const dataStart = 8 + headerSize;
-    const totalBytes = dataStart + offset;
-    fs11.rmSync(dstPath, { force: true });
-    dst = fs11.openSync(dstPath, "w");
-    const prefix = Buffer.alloc(16);
-    prefix.writeUInt32LE(4, 0);
-    prefix.writeUInt32LE(headerSize, 4);
-    prefix.writeUInt32LE(stringSize, 8);
-    prefix.writeUInt32LE(headerJson.length, 12);
-    writeAll(dst, prefix);
-    writeAll(dst, headerJson);
-    const padding = stringSize - headerJson.length - 4;
-    if (padding > 0)
-      writeAll(dst, Buffer.alloc(padding));
-    if (fs11.fstatSync(dst).size !== dataStart)
-      throw new Error("internal error: asar header padding mismatch");
-    const chunk = Buffer.alloc(COPY_CHUNK);
-    for (const part of plan) {
-      if (part.replaced)
-        writeAll(dst, part.replaced);
-      else
-        copyRange(src, dst, layout.dataStart + part.srcOffset, part.size, chunk);
-    }
-    if (fs11.fstatSync(dst).size !== totalBytes) {
-      throw new Error(`internal error: asar length ${fs11.fstatSync(dst).size} != expected ${totalBytes}`);
-    }
-    fs11.fsyncSync(dst);
-    fs11.closeSync(dst);
-    dst = void 0;
-    const after = fileStamp(srcPath);
-    if (!sameStamp(before, after)) {
-      fs11.rmSync(dstPath, { force: true });
-      throw new Error("app.asar changed while it was being read (client update in progress?) \u2014 nothing was replaced");
-    }
-    const check = inspectAsar(dstPath, loaderPath);
-    if (!check.exists || check.error) {
-      fs11.rmSync(dstPath, { force: true });
-      throw new Error(`patched asar failed verification: ${check.error ?? "unreadable"}`);
-    }
-    if (check.entryPath !== layout.entryPath) {
-      fs11.rmSync(dstPath, { force: true });
-      throw new Error(`patched asar entry changed: ${check.entryPath} != ${layout.entryPath}`);
-    }
-    if (mode === "install" && !check.current) {
-      fs11.rmSync(dstPath, { force: true });
-      throw new Error("patched asar does not carry the expected loader line \u2014 nothing was replaced");
-    }
-    if (mode === "remove" && check.injected) {
-      fs11.rmSync(dstPath, { force: true });
-      throw new Error("patched asar still carries a loader line \u2014 nothing was replaced");
-    }
-    return {
-      entryPath: layout.entryPath,
-      files: plan.length,
-      bytes: totalBytes,
-      entryBytes: newEntry.length,
-      injected: mode === "install",
-      source: { size: before.size, mtimeMs: before.mtimeMs }
-    };
-  } finally {
-    try {
-      fs11.closeSync(src);
-    } catch {
-    }
-    if (dst !== void 0) {
-      try {
-        fs11.closeSync(dst);
-      } catch {
-      }
-      try {
-        fs11.rmSync(dstPath, { force: true });
-      } catch {
-      }
-    }
-  }
-}
-function isAppRunning(app = target()) {
-  try {
-    if (process.platform === "win32") {
-      const out2 = execFileSync3("tasklist", ["/NH", "/FI", `IMAGENAME eq ${app.exeName}`], {
-        encoding: "utf8",
-        timeout: 1e4,
-        windowsHide: true
-      });
-      return out2.toLowerCase().includes(app.exeName.toLowerCase());
-    }
-    const out = execFileSync3("pgrep", ["-x", app.exeName.replace(/\.exe$/i, "")], {
-      encoding: "utf8",
-      timeout: 1e4
-    });
-    return out.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-function readOverlayState() {
-  try {
-    const parsed = JSON.parse(fs11.readFileSync(overlayPaths().state, "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function writeOverlayState(patch) {
-  const paths = overlayPaths();
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  const previous = readOverlayState();
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const next = {
-    schema: 1,
-    version: VERSION,
-    ...previous,
-    ...patch,
-    installedAt: previous?.installedAt ?? (patch.installed ? now : void 0),
-    updatedAt: now
-  };
-  const tmp = paths.state + ".tmp";
-  fs11.writeFileSync(tmp, JSON.stringify(next, null, 2));
-  fs11.renameSync(tmp, paths.state);
-  return next;
-}
-function readPending() {
-  try {
-    const parsed = JSON.parse(fs11.readFileSync(overlayPaths().pending, "utf8"));
-    return parsed && typeof parsed === "object" && parsed.tmp ? parsed : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function writePending(info) {
-  const paths = overlayPaths();
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  const tmp = paths.pending + ".tmp";
-  fs11.writeFileSync(tmp, JSON.stringify(info, null, 2));
-  fs11.renameSync(tmp, paths.pending);
-}
-function cancelPending() {
-  const paths = overlayPaths();
-  const pending = readPending();
-  if (pending) {
-    try {
-      fs11.rmSync(pending.tmp, { force: true });
-    } catch {
-    }
-  }
-  try {
-    fs11.rmSync(paths.pending, { force: true });
-  } catch {
-  }
-}
-function copyAtomic(src, dst) {
-  const tmp = `${dst}.tmp-${process.pid}`;
-  fs11.copyFileSync(src, tmp);
-  try {
-    fs11.renameSync(tmp, dst);
-  } catch (err) {
-    try {
-      fs11.rmSync(tmp, { force: true });
-    } catch {
-    }
-    throw err;
-  }
-}
-function syncRuntime(pluginRoot = defaultPluginRoot()) {
-  const paths = overlayPaths();
-  const sources = [
-    { src: path12.join(pluginRoot, "runtime", "overlay-loader.cjs"), dst: paths.loader, label: "overlay-loader.cjs" },
-    { src: path12.join(pluginRoot, "runtime", "overlay-monitor.cjs"), dst: paths.monitor, label: "overlay-monitor.cjs" },
-    { src: path12.join(pluginRoot, "dist", "cli.js"), dst: paths.cli, label: "dist/cli.js" }
-  ];
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  const copied = [];
-  for (const file of sources) {
-    if (!fs11.existsSync(file.src)) {
-      throw new Error(`overlay runtime file missing: ${file.src} \u2014 the plugin package is incomplete (run \`npm run bundle\` before installing)`);
-    }
-    copyAtomic(file.src, file.dst);
-    copied.push(file.label);
-  }
-  return { dir: paths.dir, loader: paths.loader, cli: paths.cli, monitor: paths.monitor, copied };
-}
-function sleep2(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
-    }
-  }
-}
-function withLock(fn) {
-  const paths = overlayPaths();
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  let fd = null;
-  const deadline = Date.now() + 2500;
-  for (; ; ) {
-    try {
-      fd = fs11.openSync(paths.lock, "wx");
-      break;
-    } catch {
-      try {
-        const age = Date.now() - fs11.statSync(paths.lock).mtimeMs;
-        if (age > LOCK_STALE_MS) {
-          fs11.rmSync(paths.lock, { force: true });
-          continue;
-        }
-      } catch {
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`another overlay install is already running (lock: ${paths.lock})`);
-      }
-      sleep2(100);
-    }
-  }
-  try {
-    fs11.writeFileSync(fd, String(process.pid));
-    return fn();
-  } finally {
-    try {
-      fs11.closeSync(fd);
-    } catch {
-    }
-    try {
-      fs11.rmSync(paths.lock, { force: true });
-    } catch {
-    }
-  }
-}
-function spawnMonitor() {
-  const paths = overlayPaths();
-  if (!fs11.existsSync(paths.monitor))
-    return false;
-  try {
-    const nodeExe = process.env.ZCODE_BEAUTIFY_NODE?.trim() || process.execPath;
-    const child = spawn4(nodeExe, [paths.monitor], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      cwd: paths.dir,
-      env: { ...process.env }
-    });
-    child.on("error", () => {
-    });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
-}
-function applyBuiltAsar(asar, tmp, mode, entryPath, source) {
-  try {
-    fs11.renameSync(tmp, asar);
-    return { applied: true };
-  } catch (err) {
-    const message = err.message;
-    if (!isAppRunning())
-      return { applied: false, error: message };
-    const pending = {
-      schema: 1,
-      mode,
-      asar,
-      tmp,
-      source,
-      entryPath,
-      createdAt: Date.now(),
-      version: VERSION
-    };
-    writePending(pending);
-    const monitor = spawnMonitor();
-    return { applied: false, pending, error: monitor ? void 0 : "could not start the background swap monitor; after quitting the client run `overlay finalize`" };
-  }
-}
-function installOverlay(options = {}) {
-  const paths = overlayPaths();
-  if (target().id !== "zcode") {
-    return {
-      ok: false,
-      asar: options.asarPath ?? "",
-      alreadyInjected: false,
-      applied: false,
-      pending: false,
-      injected: false,
-      error: "the startup overlay is currently implemented for ZCode only (WorkBuddy uses the CDP launch path)"
-    };
-  }
-  if (options.dryRun) {
-    let asar;
-    try {
-      asar = options.asarPath ? path12.resolve(options.asarPath) : findAppAsar();
-    } catch (err) {
-      return { ok: false, asar: options.asarPath ?? "", alreadyInjected: false, applied: false, pending: false, injected: false, error: err.message };
-    }
-    const inspection = inspectAsar(asar, paths.loader);
-    if (!inspection.exists || inspection.error) {
-      return {
-        ok: false,
-        asar,
-        alreadyInjected: false,
-        applied: false,
-        pending: false,
-        injected: false,
-        error: `cannot read ${asar}: ${inspection.error ?? "file missing"}`
-      };
-    }
-    return {
-      ok: true,
-      asar,
-      entryPath: inspection.entryPath,
-      alreadyInjected: inspection.current,
-      applied: false,
-      pending: false,
-      injected: inspection.injected
-    };
-  }
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  return withLock(() => {
-    let asar;
-    try {
-      asar = options.asarPath ? path12.resolve(options.asarPath) : findAppAsar();
-    } catch (err) {
-      return { ok: false, asar: options.asarPath ?? "", alreadyInjected: false, applied: false, pending: false, injected: false, error: err.message };
-    }
-    const inspection = inspectAsar(asar, paths.loader);
-    if (!inspection.exists || inspection.error) {
-      return {
-        ok: false,
-        asar,
-        alreadyInjected: false,
-        applied: false,
-        pending: false,
-        injected: false,
-        error: `cannot read ${asar}: ${inspection.error ?? "file missing"}`
-      };
-    }
-    const runtime = syncRuntime(options.pluginRoot);
-    try {
-      fs11.rmSync(paths.optOut, { force: true });
-    } catch {
-    }
-    if (inspection.current) {
-      writeOverlayState({
-        installed: true,
-        asarPath: asar,
-        pluginRoot: options.pluginRoot ?? readOverlayState()?.pluginRoot,
-        loaderPath: paths.loader,
-        lastResult: "already-injected"
-      });
-      return {
-        ok: true,
-        asar,
-        entryPath: inspection.entryPath,
-        runtimeDir: runtime.dir,
-        alreadyInjected: true,
-        applied: false,
-        pending: false,
-        injected: true
-      };
-    }
-    cancelPending();
-    const tmp = asar + TMP_SUFFIX;
-    let stats;
-    try {
-      stats = buildPatchedAsar(asar, tmp, "install", paths.loader);
-    } catch (err) {
-      return {
-        ok: false,
-        asar,
-        entryPath: inspection.entryPath,
-        runtimeDir: runtime?.dir,
-        alreadyInjected: false,
-        applied: false,
-        pending: false,
-        injected: false,
-        error: err.message
-      };
-    }
-    const swap = applyBuiltAsar(asar, tmp, "install", stats.entryPath, stats.source);
-    if (!swap.applied && !swap.pending) {
-      return {
-        ok: false,
-        asar,
-        entryPath: stats.entryPath,
-        runtimeDir: runtime?.dir,
-        alreadyInjected: false,
-        applied: false,
-        pending: false,
-        injected: false,
-        error: `cannot replace app.asar: ${swap.error ?? "unknown error"}`,
-        stats
-      };
-    }
-    writeOverlayState({
-      installed: true,
-      asarPath: asar,
-      pluginRoot: options.pluginRoot ?? readOverlayState()?.pluginRoot,
-      loaderPath: paths.loader,
-      lastResult: swap.applied ? "applied" : "pending"
-    });
-    return {
-      ok: true,
-      asar,
-      entryPath: stats.entryPath,
-      runtimeDir: runtime.dir,
-      alreadyInjected: false,
-      applied: swap.applied,
-      pending: Boolean(swap.pending),
-      injected: swap.applied,
-      stats,
-      warning: swap.pending && swap.error ? swap.error : void 0
-    };
-  });
-}
-function removeOverlay(options = {}) {
-  const paths = overlayPaths();
-  if (options.dryRun) {
-    let asar;
-    try {
-      asar = options.asarPath ? path12.resolve(options.asarPath) : findAppAsar();
-    } catch (err) {
-      return { ok: false, asar: options.asarPath ?? "", injected: false, applied: false, pending: false, alreadyClean: true, optOut: fs11.existsSync(paths.optOut), error: err.message };
-    }
-    const inspection = inspectAsar(asar, paths.loader);
-    return {
-      ok: true,
-      asar,
-      entryPath: inspection.entryPath,
-      injected: inspection.injected,
-      applied: false,
-      pending: false,
-      alreadyClean: !inspection.injected,
-      optOut: fs11.existsSync(paths.optOut),
-      error: inspection.error
-    };
-  }
-  fs11.mkdirSync(paths.dir, { recursive: true });
-  fs11.writeFileSync(paths.optOut, `zcode-beautify overlay uninstalled ${(/* @__PURE__ */ new Date()).toISOString()}
-`);
-  return withLock(() => {
-    let asar;
-    try {
-      asar = options.asarPath ? path12.resolve(options.asarPath) : findAppAsar();
-    } catch (err) {
-      return { ok: false, asar: options.asarPath ?? "", injected: false, applied: false, pending: false, alreadyClean: true, optOut: true, error: err.message };
-    }
-    cancelPending();
-    const inspection = inspectAsar(asar, paths.loader);
-    if (!inspection.exists || inspection.error) {
-      writeOverlayState({ installed: false, asarPath: asar, removedAt: (/* @__PURE__ */ new Date()).toISOString(), lastResult: "asar-unreadable" });
-      return {
-        ok: true,
-        asar,
-        injected: false,
-        applied: false,
-        pending: false,
-        alreadyClean: true,
-        optOut: true,
-        error: inspection.error
-      };
-    }
-    if (!inspection.injected) {
-      writeOverlayState({ installed: false, asarPath: asar, removedAt: (/* @__PURE__ */ new Date()).toISOString(), lastResult: "already-clean" });
-      return { ok: true, asar, entryPath: inspection.entryPath, injected: false, applied: false, pending: false, alreadyClean: true, optOut: true };
-    }
-    const tmp = asar + TMP_SUFFIX;
-    let stats;
-    try {
-      stats = buildPatchedAsar(asar, tmp, "remove", paths.loader);
-    } catch (err) {
-      return {
-        ok: false,
-        asar,
-        entryPath: inspection.entryPath,
-        injected: true,
-        applied: false,
-        pending: false,
-        alreadyClean: false,
-        optOut: true,
-        error: err.message
-      };
-    }
-    const swap = applyBuiltAsar(asar, tmp, "remove", stats.entryPath, stats.source);
-    if (!swap.applied && !swap.pending) {
-      writeOverlayState({ installed: true, asarPath: asar, lastResult: "remove-failed" });
-      return {
-        ok: false,
-        asar,
-        entryPath: stats.entryPath,
-        injected: true,
-        applied: false,
-        pending: false,
-        alreadyClean: false,
-        optOut: true,
-        error: `cannot replace app.asar: ${swap.error ?? "unknown error"}`
-      };
-    }
-    writeOverlayState({
-      installed: Boolean(swap.pending),
-      asarPath: asar,
-      removedAt: swap.applied ? (/* @__PURE__ */ new Date()).toISOString() : void 0,
-      lastResult: swap.applied ? "removed" : "remove-pending"
-    });
-    return {
-      ok: true,
-      asar,
-      entryPath: stats.entryPath,
-      injected: !swap.applied,
-      applied: swap.applied,
-      pending: Boolean(swap.pending),
-      alreadyClean: false,
-      optOut: true,
-      warning: swap.pending && swap.error ? swap.error : void 0
-    };
-  });
-}
-function finalizePending() {
-  const pending = readPending();
-  if (!pending)
-    return { ok: true, applied: false };
-  const paths = overlayPaths();
-  return withLock(() => {
-    const current = readPending();
-    if (!current)
-      return { ok: true, applied: false };
-    if (!fs11.existsSync(current.tmp)) {
-      fs11.rmSync(paths.pending, { force: true });
-      return { ok: false, applied: false, error: "pending package is missing" };
-    }
-    if (isAppRunning())
-      return { ok: true, applied: false, pending: current };
-    try {
-      const st = fs11.statSync(current.asar);
-      if (st.size !== current.source.size || Math.abs(st.mtimeMs - current.source.mtimeMs) > 1) {
-        fs11.rmSync(current.tmp, { force: true });
-        fs11.rmSync(paths.pending, { force: true });
-        return { ok: false, applied: false, error: "app.asar changed after the package was staged; discarded the stale pending package" };
-      }
-      fs11.renameSync(current.tmp, current.asar);
-      fs11.rmSync(paths.pending, { force: true });
-      writeOverlayState({
-        installed: current.mode === "install",
-        asarPath: current.asar,
-        lastResult: current.mode === "install" ? "applied" : "removed",
-        removedAt: current.mode === "remove" ? (/* @__PURE__ */ new Date()).toISOString() : void 0
-      });
-      return { ok: true, applied: true };
-    } catch (err) {
-      return { ok: false, applied: false, pending: current, error: err.message };
-    }
-  });
-}
-function overlayStatus(options = {}) {
-  const paths = overlayPaths();
-  let asar = "";
-  let inspection;
-  let asarError;
-  try {
-    asar = options.asarPath ? path12.resolve(options.asarPath) : findAppAsar();
-    inspection = inspectAsar(asar, paths.loader);
-    asarError = inspection.error;
-  } catch (err) {
-    asarError = err.message;
-  }
-  return {
-    app: target().appName,
-    version: VERSION,
-    asar,
-    asarExists: Boolean(inspection?.exists),
-    entryPath: inspection?.entryPath,
-    injected: Boolean(inspection?.injected),
-    current: Boolean(inspection?.current),
-    loaderUrls: inspection?.loaderUrls ?? [],
-    optOut: fs11.existsSync(paths.optOut),
-    experimentalEnabled: experimentalEnabled(loadConfig()),
-    runtimeDir: paths.dir,
-    runtimeFiles: {
-      loader: fs11.existsSync(paths.loader),
-      cli: fs11.existsSync(paths.cli),
-      monitor: fs11.existsSync(paths.monitor)
-    },
-    state: readOverlayState(),
-    pending: readPending(),
-    error: asarError
-  };
-}
-function autoHealOverlay() {
-  try {
-    const state = readOverlayState();
-    if (!state?.installed)
-      return;
-    const paths = overlayPaths();
-    if (fs11.existsSync(paths.optOut))
-      return;
-    if (!experimentalEnabled(loadConfig()))
-      return;
-    const pending = readPending();
-    if (pending)
-      return;
-    const asar = state.asarPath && fs11.existsSync(state.asarPath) ? state.asarPath : findAppAsar();
-    const inspection = inspectAsar(asar, paths.loader);
-    if (!inspection.exists || inspection.error || inspection.current)
-      return;
-    const st = fs11.statSync(asar);
-    const key = `${VERSION} ${st.size} ${Math.round(st.mtimeMs)}`;
-    try {
-      const previous = fs11.readFileSync(paths.autoHealStamp, "utf8").trim();
-      const age = Date.now() - fs11.statSync(paths.autoHealStamp).mtimeMs;
-      if (previous === key && age < 10 * 6e4)
-        return;
-    } catch {
-    }
-    fs11.mkdirSync(paths.dir, { recursive: true });
-    fs11.writeFileSync(paths.autoHealStamp, key);
-    const root = defaultPluginRoot();
-    const cli = path12.join(root, "dist", "cli.js");
-    if (!fs11.existsSync(cli))
-      return;
-    const child = spawn4(process.execPath, [cli, "overlay", "install", "--auto", "--no-enable", "--quiet"], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: { ...process.env }
-    });
-    child.on("error", () => {
-    });
-    child.unref();
-  } catch {
-  }
-}
-var ALIGN, BLOCK, MAX_HEADER, COPY_CHUNK, TMP_SUFFIX, LOCK_STALE_MS, PENDING_MAX_AGE_MS, OVERLAY_LINE_RE, PENDING_DEADLINE_MS;
-var init_overlay = __esm({
-  "dist/core/overlay.js"() {
-    "use strict";
-    init_launch();
-    init_target();
-    init_version();
-    ALIGN = 4;
-    BLOCK = 4 * 1024 * 1024;
-    MAX_HEADER = 64 * 1024 * 1024;
-    COPY_CHUNK = 4 * 1024 * 1024;
-    TMP_SUFFIX = ".beautify.tmp";
-    LOCK_STALE_MS = 10 * 6e4;
-    PENDING_MAX_AGE_MS = 24 * 60 * 6e4;
-    OVERLAY_LINE_RE = /\n?;import\("[^"]*overlay-loader\.cjs"\)\.then\(\(\) => null, \(e\) => console\.error\("\[zcode-beautify\] overlay load failed", e\)\);?/g;
-    PENDING_DEADLINE_MS = PENDING_MAX_AGE_MS;
   }
 });
 
@@ -120356,7 +120170,8 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   // serve-side normalizer share one table.
   var PRISM_PRESETS = ${JSON.stringify(PRISM_PRESETS)};
   var PRISM_DEFAULTS = ${JSON.stringify(DEFAULT_PRISM)};
-  var PROBE = ${JSON.stringify(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
+  var PROBE = ${JSON.stringify(appName === "Codex" ? "codex-skeleton" : appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")};
+  ${appName === "Codex" ? codexPanelTransport(dataDir()) : ""}
   var IS_WB = PROBE === 'workbuddy-skeleton';
   // Experimental opt-out marker: stale panel registrations must not resurrect
   // an offline panel after a reload while the plugin's injection is stopped.
@@ -120386,13 +120201,13 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   function apiFetch(path, opts) {
     opts = opts || {};
     opts.headers = Object.assign({ 'X-Beautify-Token': TOKEN }, opts.headers || {});
-    return fetch(API + path, opts).then(function (r) {
+    return (APP_NAME === "Codex" ? codexRequest(path, opts) : fetch(API + path, opts)).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + path);
       return r;
     });
   }
   /** Media URLs (<img>/<video> cannot send headers) authenticate via ?t=. */
-  function mt(url) { return TOKEN ? url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + TOKEN : url; }
+  function mt(url) { if (APP_NAME === "Codex") return codexMedia(url); return TOKEN ? url + (url.indexOf('?') >= 0 ? '&' : '?') + 't=' + TOKEN : url; }
   var ROOT_ID = ${JSON.stringify(PANEL_ROOT_ID)};
   var runPanel = function() {
   // Disable may land while the panel is parked behind the startup screen; the
@@ -120743,6 +120558,14 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '.zb-sw input[type=checkbox]:checked::after { transform: translateX(16px); background: #163c37; }',
     // Slider row: label left, track fills the middle, value pinned right.
     '#zb-panel input[type=range] { width: 100%; accent-color: var(--zb-accent); height: 20px; margin: 0; cursor: pointer; }',
+    '@media (forced-colors: none) {',
+      ' #zcode-beautify-panel-root input[type=range] { appearance: none; background: transparent; padding: 0; border: 0; overflow: hidden; }',
+      ' #zcode-beautify-panel-root input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #65798c !important; }',
+      ' #zcode-beautify-panel-root input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px;',
+        ' border: 0; border-radius: 50%; background: var(--zb-accent);',
+        ' border-image: linear-gradient(var(--zb-accent) 0 0) 0 0 0 1 / 5px 0 5px 100vw / 0 0 0 100vw; }',
+      ' #zcode-beautify-panel-root input[type=range]:focus-visible { outline: 2px solid var(--zb-accent); outline-offset: 2px; }',
+    ' }',
     '.zb-slide > .zb-set-main { flex: 0 0 43%; }',
     '.zb-slide input[type=range] { flex: 1 1 0; min-width: 50px; }',
     '.zb-set .zb-val { flex: none; min-width: 44px; padding: 3px 4px; border-radius: 5px; text-align: center;',
@@ -121704,6 +121527,18 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   // The chat tab drives ZCode's DOM (bubbles, column width, spinner icons).
   // Other clients keep the pane hidden and lose the tab, so no control can
   // promise a feature the injected CSS cannot deliver.
+  if (APP_NAME === 'Codex') {
+    ['zb-chat-elapsed','zb-chat-title-cites','zb-ab-check'].forEach(function(id) {
+      var row = root.querySelector('#' + id)?.closest('.zb-set');
+      if (row) row.style.setProperty('display','none','important');
+    });
+    ['zb-chat-hover','zb-list-on','zb-spinner-mode'].forEach(function(id) {
+      var block = root.querySelector('#' + id)?.closest('.zb-block');
+      if (block) block.style.setProperty('display','none','important');
+    });
+    root.querySelector('#zb-exp-disable').textContent = '\u505C\u7528\u5E76\u8FD8\u539F\u5916\u89C2';
+    root.querySelector('#zb-exp-disable').title = '\u6E05\u9664\u4E3B\u9898\u5E76\u505C\u6B62\u670D\u52A1\uFF0C\u5B8C\u5168\u91CD\u542F\u5BA2\u6237\u7AEF\u540E\u5173\u95ED\u8C03\u8BD5\u7AEF\u53E3';
+  }
   if (!CHAT_UI) {
     var zbChatTab = root.querySelector('.zb-tab[data-tab="chat"]');
     if (zbChatTab) zbChatTab.remove();
@@ -121939,6 +121774,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   function pushConfig() {
     clearTimeout(pushTimer);
     pushTimer = setTimeout(function () {
+      pushTimer = null;
       post('/api/config', {
         blur: Number($('zb-blur').value),
         dim: Number($('zb-dim').value),
@@ -122267,6 +122103,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
       .then(function (c) {
         setOffline(false);
         lastConfig = c;
+        if (!pushTimer) {
         $('zb-blur').value = c.blur; $('zb-blur-val').textContent = c.blur;
         $('zb-dim').value = c.dim; $('zb-dim-val').textContent = c.dim;
         $('zb-sidebar-dim').value = c.sidebarDim ?? 0; $('zb-sidebar-dim-val').textContent = String(c.sidebarDim ?? 0);
@@ -122275,6 +122112,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         $('zb-kb').checked = !!c.kenBurns;
         $('zb-vol').value = c.videoVolume ?? 0;
         $('zb-vol-val').textContent = String(c.videoVolume ?? 0);
+        }
         $('zb-pin').textContent = c.themeColor ? '\u{1F3A8} \u5DF2\u9501' : '\u{1F3A8} \u9501\u8272';
         $('zb-pin').style.color = c.themeColor ? (c.themeColor) : '';
         var dn = c.dayNight;
@@ -123696,7 +123534,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         img.loading = 'lazy';
         // previewUrl is serve-relative (/media/...) \u2014 resolve against API or
         // the img loads against the ZCode app origin and 404s.
-        img.src = mt(API + it.previewUrl);
+        img.src = mt(it.previewUrl.startsWith("app:") ? it.previewUrl : API + it.previewUrl);
         img.alt = '';
         card.appendChild(img);
       } else {
@@ -123916,7 +123754,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
           media.loop = true;
           media.playsInline = true;
           media.autoplay = true;
-          media.src = mt(API + vUrl);
+          media.src = mt(vUrl.startsWith("app:") ? vUrl : API + vUrl);
         } else {
           media = document.createElement('img');
           media.src = img.src;
@@ -124920,7 +124758,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     var activeId = null;
     for (var i = 0; i < schedPlans.length; i++) if (schedPlans[i].id === schedActiveId) activeId = schedActiveId;
     if (!activeId && schedPlans[schedIdx]) activeId = schedPlans[schedIdx].id;
-    fetch(API + '/api/rotation', {
+    apiFetch('/api/rotation', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Beautify-Token': TOKEN },
       body: JSON.stringify({ rotation: { enabled: want, activePlanId: activeId, plans: plansPayload() }, resume: true })
@@ -125948,7 +125786,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
   // yet \u2014 document.body.appendChild would throw and the panel would never
   // come back after a reload. Wait for the parser (a few ms at most).
   // Same 3.18 / 4.0 startup probe as the theme bootstrap (startupProbe.ts).
-${startupProbeJs(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")}
+${startupProbeJs(appName === "Codex" ? "codex-skeleton" : appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-body-class")}
   var zbStartupOn = inStartupScreen;
   var MAX_STARTUP_WAIT_MS = 15000;
   var zbMount = function() {
@@ -126023,12 +125861,15 @@ ${startupProbeJs(opts.appName === "WorkBuddy" ? "workbuddy-skeleton" : "zcode-bo
   };
   zbPanelWait();
 })();`;
-  return appName === "ZCode" ? script : script.replace(/ZCode/g, appName);
+  const branded = appName === "ZCode" ? script : script.replace(/ZCode/g, appName);
+  return appName === "Codex" ? branded.replace(/zcode-beautify /g, "codex-beautify ") : branded;
 }
 var PANEL_ROOT_ID;
 var init_panelScript = __esm({
   "dist/panel/panelScript.js"() {
     "use strict";
+    init_codexBridge();
+    init_launch();
     init_version();
     init_bubbleRecipes();
     init_prism();
@@ -126038,13 +125879,111 @@ var init_panelScript = __esm({
   }
 });
 
+// dist/core/themeSession.js
+import { randomUUID as randomUUID2 } from "node:crypto";
+function boundedSend(response, ms = 8e3) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("CDP send timed out")), ms);
+  });
+  return Promise.race([response, deadline]).finally(() => clearTimeout(timer));
+}
+function buildRuntime(payload, epoch) {
+  const body = buildBootstrapScript(payload, true);
+  return `(() => {
+    let latest = 0;
+    window.__zbThemeRuntime = function(epoch, revision, snapshot) {
+      if (epoch !== ${JSON.stringify(epoch)} || revision < latest) return false;
+      if (revision === latest) return true;
+      ${body}
+      latest = revision;
+      return true;
+    };
+  })()`;
+}
+async function register(session, source) {
+  const result = await boundedSend(session.conn.send("Page.addScriptToEvaluateOnNewDocument", { source: forRenderer(source) }));
+  if (!result?.identifier)
+    throw new Error("Missing theme registration identifier");
+  return result.identifier;
+}
+async function remove(session, identifier) {
+  await boundedSend(session.conn.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }), 5e3);
+}
+async function evaluateChecked(session, expression) {
+  const result = await boundedSend(session.conn.send("Runtime.evaluate", { expression: forRenderer(expression), returnByValue: true }));
+  if (result?.exceptionDetails)
+    throw new Error(`Renderer script failed: ${result.exceptionDetails.text ?? "exception"}`);
+  return result?.result?.value;
+}
+async function clearTheme(session) {
+  if (session.themeScriptId)
+    await remove(session, session.themeScriptId);
+  session.themeScriptId = void 0;
+  if (session.runtimeId)
+    await remove(session, session.runtimeId);
+  session.runtimeId = void 0;
+  session.epoch = void 0;
+  session.revision = void 0;
+}
+function themeSnapshot(payload) {
+  const { bubble, bubbleRow } = bubbleSelectors();
+  const { taskSpinnerLook, focusX, focusY, componentLook, ...appearance } = payload;
+  return {
+    ...appearance,
+    spinnerLook: taskSpinnerLook,
+    customCss: rewriteCustomBubbleCss(payload.bubbleLook?.customCss ?? "", bubble, bubbleRow)
+  };
+}
+async function publishTheme(session, snapshot) {
+  const epoch = session.epoch ?? randomUUID2();
+  const revision = (session.revision ?? 0) + 1;
+  const source = `window.__zbThemeRuntime?.(${JSON.stringify(epoch)},${revision},${JSON.stringify(snapshot)})`;
+  const installing = !session.runtimeId;
+  const runtime = installing ? buildRuntime(snapshot, epoch) : "";
+  if (installing)
+    session.runtimeId = await register(session, runtime);
+  const previous = session.themeScriptId;
+  let next;
+  try {
+    next = await register(session, source);
+    let confirmed = await evaluateChecked(session, runtime ? `${runtime};${source}` : source);
+    if (confirmed !== true && !installing) {
+      confirmed = await evaluateChecked(session, `${buildRuntime(snapshot, epoch)};${source}`);
+    }
+    if (confirmed !== true)
+      throw new Error("Renderer rejected theme snapshot");
+    if (previous)
+      await remove(session, previous);
+    session.epoch = epoch;
+    session.revision = revision;
+    session.themeScriptId = next;
+    return Buffer.byteLength(runtime) + Buffer.byteLength(source);
+  } catch (error) {
+    if (next)
+      await remove(session, next).catch(() => {
+      });
+    if (installing)
+      await clearTheme(session).catch(() => {
+      });
+    throw error;
+  }
+}
+var init_themeSession = __esm({
+  "dist/core/themeSession.js"() {
+    "use strict";
+    init_cdp();
+    init_bubbleRecipes();
+  }
+});
+
 // dist/core/pluginGate.js
-import fs12 from "node:fs";
+import fs11 from "node:fs";
 import os2 from "node:os";
 import path13 from "node:path";
 function readJson(file) {
   try {
-    return JSON.parse(fs12.readFileSync(file, "utf8"));
+    return JSON.parse(fs11.readFileSync(file, "utf8"));
   } catch {
     return void 0;
   }
@@ -126090,7 +126029,7 @@ function workspaceConfigPath(workingDirectory) {
   for (; ; ) {
     const candidate = path13.join(dir, ".zcode", "config.json");
     try {
-      if (fs12.statSync(candidate).isFile())
+      if (fs11.statSync(candidate).isFile())
         return candidate;
     } catch {
     }
@@ -126107,6 +126046,8 @@ function samePath(a2, b) {
 }
 function hostPluginState(options = {}) {
   const targetId = options.targetId ?? target().id;
+  if (targetId === "codex")
+    return { known: false, enabled: true };
   const home = options.home ?? os2.homedir();
   const env = options.env ?? process.env;
   const cwd = options.workingDirectory ?? process.cwd();
@@ -126151,6 +126092,7 @@ var init_pluginGate = __esm({
     init_target();
     PLUGIN_NAMES = ["zcode-beautify", "zcode-beautify-workbuddy"];
     HOST_CONFIG_ENV = {
+      codex: "CODEX_BEAUTIFY_HOST_CONFIG",
       zcode: "ZCODE_BEAUTIFY_HOST_CONFIG",
       workbuddy: "WORKBUDDY_BEAUTIFY_HOST_CONFIG"
     };
@@ -126158,11 +126100,11 @@ var init_pluginGate = __esm({
 });
 
 // dist/core/media.js
-import fs13 from "node:fs";
+import fs12 from "node:fs";
 function sendMediaFile(req, res, filePath) {
   let stat;
   try {
-    stat = fs13.statSync(filePath);
+    stat = fs12.statSync(filePath);
   } catch {
     return false;
   }
@@ -126200,10 +126142,10 @@ function sendMediaFile(req, res, filePath) {
       "Content-Range": `bytes ${start}-${end}/${stat.size}`,
       "Content-Length": end - start + 1
     });
-    fs13.createReadStream(filePath, { start, end }).on("error", () => res.destroy()).pipe(res);
+    fs12.createReadStream(filePath, { start, end }).on("error", () => res.destroy()).pipe(res);
   } else {
     res.writeHead(200, { ...headers, "Content-Length": stat.size });
-    fs13.createReadStream(filePath).on("error", () => res.destroy()).pipe(res);
+    fs12.createReadStream(filePath).on("error", () => res.destroy()).pipe(res);
   }
   return true;
 }
@@ -126226,18 +126168,18 @@ var init_media = __esm({
 });
 
 // dist/core/weLibrary.js
-import fs14 from "node:fs";
+import fs13 from "node:fs";
 import path14 from "node:path";
 function isDirWithEntries(p2) {
   try {
-    return fs14.statSync(p2).isDirectory() && fs14.readdirSync(p2).length > 0;
+    return fs13.statSync(p2).isDirectory() && fs13.readdirSync(p2).length > 0;
   } catch {
     return false;
   }
 }
 function readJsonSafe(file) {
   try {
-    return JSON.parse(fs14.readFileSync(file, "utf8"));
+    return JSON.parse(fs13.readFileSync(file, "utf8"));
   } catch {
     return void 0;
   }
@@ -126270,7 +126212,7 @@ function weInstallDirs() {
   for (const lib of steamLibraryCandidates()) {
     dirs.add(path14.join(lib, "steamapps", "common", "wallpaper_engine"));
   }
-  return [...dirs].filter((d) => fs14.existsSync(path14.join(d, "config.json")));
+  return [...dirs].filter((d) => fs13.existsSync(path14.join(d, "config.json")));
 }
 function listWeFolders() {
   const out = [];
@@ -126315,7 +126257,7 @@ function listWeWallpapers() {
   for (const root of findWeRoots()) {
     let entries;
     try {
-      entries = fs14.readdirSync(root.dir);
+      entries = fs13.readdirSync(root.dir);
     } catch {
       continue;
     }
@@ -126323,7 +126265,7 @@ function listWeWallpapers() {
       const dir = path14.join(root.dir, name);
       let stat;
       try {
-        stat = fs14.statSync(dir);
+        stat = fs13.statSync(dir);
       } catch {
         continue;
       }
@@ -126335,8 +126277,8 @@ function listWeWallpapers() {
       const project = readJsonSafe(path14.join(dir, "project.json"));
       const title = typeof project?.title === "string" && project.title.trim() ? project.title.trim() : name;
       const declared = typeof project?.preview === "string" ? project.preview : void 0;
-      const previewName = declared && PREVIEW_NAME_RE.test(declared) ? declared : PREVIEW_FALLBACKS.find((f2) => fs14.existsSync(path14.join(dir, f2)));
-      const usable = previewName ? fs14.existsSync(path14.join(dir, previewName)) : false;
+      const previewName = declared && PREVIEW_NAME_RE.test(declared) ? declared : PREVIEW_FALLBACKS.find((f2) => fs13.existsSync(path14.join(dir, f2)));
+      const usable = previewName ? fs13.existsSync(path14.join(dir, previewName)) : false;
       let folder = folderByKey.get(name);
       if (!folder) {
         const dirLower = dir.toLowerCase();
@@ -126351,7 +126293,7 @@ function listWeWallpapers() {
       if (type === "video") {
         for (const sub of ["", "files"]) {
           try {
-            const hit = fs14.readdirSync(path14.join(dir, sub)).find((e2) => /.(mp4|webm)$/i.test(e2));
+            const hit = fs13.readdirSync(path14.join(dir, sub)).find((e2) => /.(mp4|webm)$/i.test(e2));
             if (hit) {
               videoFile = path14.join(dir, sub, hit);
               break;
@@ -126419,7 +126361,7 @@ function resolveWePreview(source, id, file, nameRe = PREVIEW_NAME_RE) {
   const fileAbs = path14.resolve(dir, file);
   if (path14.dirname(fileAbs).toLowerCase() !== dir.toLowerCase())
     return void 0;
-  return fs14.existsSync(fileAbs) ? fileAbs : void 0;
+  return fs13.existsSync(fileAbs) ? fileAbs : void 0;
 }
 var PREVIEW_FALLBACKS, PREVIEW_NAME_RE;
 var init_weLibrary = __esm({
@@ -126433,7 +126375,7 @@ var init_weLibrary = __esm({
 });
 
 // dist/core/sessionStore.js
-import fs15 from "node:fs";
+import fs14 from "node:fs";
 import os3 from "node:os";
 import path15 from "node:path";
 function sessionDbPath(homeDir = os3.homedir()) {
@@ -126468,7 +126410,7 @@ async function readSessionPreview(sessionId, homeDir = os3.homedir()) {
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId))
     return { ok: false, reason: "bad-id" };
   const dbPath = sessionDbPath(homeDir);
-  if (!fs15.existsSync(dbPath))
+  if (!fs14.existsSync(dbPath))
     return { ok: false, reason: "unavailable" };
   const sqlite = await loadSqlite();
   if (!sqlite)
@@ -126531,7 +126473,7 @@ async function readSessionPreview(sessionId, homeDir = os3.homedir()) {
 }
 async function readGoalSessions(homeDir = os3.homedir()) {
   const dbPath = sessionDbPath(homeDir);
-  if (!fs15.existsSync(dbPath))
+  if (!fs14.existsSync(dbPath))
     return { ok: false, reason: "unavailable" };
   const sqlite = await loadSqlite();
   if (!sqlite)
@@ -126544,16 +126486,19 @@ async function readGoalSessions(homeDir = os3.homedir()) {
     } catch {
     }
     const rows = db.prepare("SELECT session_id, status, summary_title FROM session_target").all();
-    const sessions = {};
+    const sessions = /* @__PURE__ */ Object.create(null);
+    let distinctSessions = 0;
     for (const row of rows) {
       const id = typeof row.session_id === "string" ? row.session_id : "";
       if (!id || !SESSION_ID_RE.test(id))
         continue;
+      if (!Object.hasOwn(sessions, id))
+        distinctSessions++;
       sessions[id] = {
         status: typeof row.status === "string" ? row.status : "",
         title: typeof row.summary_title === "string" ? row.summary_title.slice(0, 200) : ""
       };
-      if (Object.keys(sessions).length >= MAX_GOAL_SESSIONS)
+      if (distinctSessions >= MAX_GOAL_SESSIONS)
         break;
     }
     return { ok: true, sessions };
@@ -126581,17 +126526,22 @@ var init_sessionStore = __esm({
 var server_exports = {};
 __export(server_exports, {
   existingServePid: () => existingServePid,
+  getAssets: () => getAssets,
   startServe: () => startServe
 });
 import http from "node:http";
-import fs16 from "node:fs";
+import fs15 from "node:fs";
 import path16 from "node:path";
 import crypto2 from "node:crypto";
-import { execFile as execFile4, spawn as spawn5 } from "node:child_process";
+import { execFile as execFile5, spawn as spawn4 } from "node:child_process";
 import { promisify as promisify4 } from "node:util";
-import { fileURLToPath } from "node:url";
-function rememberAssets(file, mtimeMs, assets) {
-  assetsCache.set(file, { mtimeMs, assets });
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+function sameVersion(left, right) {
+  return left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs && left.size === right.size;
+}
+function rememberAssets(file, version, assets) {
+  assetsCache.delete(file);
+  assetsCache.set(file, { version, assets });
   if (assetsCache.size > 6) {
     assetsCache.delete(assetsCache.keys().next().value);
   }
@@ -126600,18 +126550,22 @@ function assetCacheFile(sourcePath) {
   const key = crypto2.createHash("sha1").update(path16.resolve(sourcePath).toLowerCase()).digest("hex");
   return path16.join(dataDir(), "assets", key + ".json");
 }
-function readAssetCache(sourcePath, mtimeMs, size) {
+function readAssetCache(sourcePath, version, includeDataUri) {
   try {
-    const raw = JSON.parse(fs16.readFileSync(assetCacheFile(sourcePath), "utf8"));
-    if (raw?.schema !== ASSET_CACHE_SCHEMA)
+    const raw = JSON.parse(fs15.readFileSync(assetCacheFile(sourcePath), "utf8"));
+    if (raw?.schema !== 3 && raw?.schema !== ASSET_CACHE_SCHEMA)
       return void 0;
-    if (raw.sourcePath !== path16.resolve(sourcePath) || raw.mtimeMs !== mtimeMs || raw.size !== size)
+    if (raw.sourcePath !== path16.resolve(sourcePath) || raw.mtimeMs !== version.mtimeMs || raw.size !== version.size)
+      return void 0;
+    if (raw.schema === ASSET_CACHE_SCHEMA && raw.ctimeMs !== version.ctimeMs)
       return void 0;
     const cached = raw.assets;
-    if (!cached || typeof cached.dataUri !== "string" || typeof cached.sourceArgb !== "number" || !cached.focus)
+    if (!cached || typeof cached.sourceArgb !== "number" || !cached.focus)
+      return void 0;
+    if ((cached.dataUri !== void 0 || raw.schema === 3) && (typeof cached.dataUri !== "string" || !cached.dataUri))
       return void 0;
     return {
-      dataUri: cached.dataUri,
+      dataUri: includeDataUri ? cached.dataUri : void 0,
       sourceArgb: cached.sourceArgb,
       focus: cached.focus,
       theme: themeFromSourceColor(cached.sourceArgb)
@@ -126620,42 +126574,44 @@ function readAssetCache(sourcePath, mtimeMs, size) {
     return void 0;
   }
 }
-function writeAssetCache(sourcePath, mtimeMs, size, assets) {
+function writeAssetCache(sourcePath, version, assets) {
   try {
-    if (assets.dataUri.length > ASSET_CACHE_MAX_DATA_URI)
+    if (assets.dataUri && assets.dataUri.length > ASSET_CACHE_MAX_DATA_URI)
       return;
     const file = assetCacheFile(sourcePath);
+    const temporary = `${file}.${crypto2.randomUUID()}.tmp`;
     const body = JSON.stringify({
       schema: ASSET_CACHE_SCHEMA,
       sourcePath: path16.resolve(sourcePath),
-      mtimeMs,
-      size,
+      mtimeMs: version.mtimeMs,
+      ctimeMs: version.ctimeMs,
+      size: version.size,
       assets: {
         dataUri: assets.dataUri,
         sourceArgb: assets.sourceArgb,
         focus: assets.focus
       }
     });
-    fs16.promises.mkdir(path16.dirname(file), { recursive: true }).then(() => fs16.promises.writeFile(file + ".tmp", body)).then(() => fs16.promises.rename(file + ".tmp", file)).then(() => pruneAssetCache()).catch(() => {
-    });
+    fs15.promises.mkdir(path16.dirname(file), { recursive: true }).then(() => fs15.promises.writeFile(temporary, body)).then(() => fs15.promises.rename(temporary, file)).then(() => pruneAssetCache()).catch(() => fs15.promises.rm(temporary, { force: true }).catch(() => {
+    }));
   } catch {
   }
 }
 async function pruneAssetCache() {
   try {
     const dir = path16.join(dataDir(), "assets");
-    const entries = await fs16.promises.readdir(dir, { withFileTypes: true });
+    const entries = await fs15.promises.readdir(dir, { withFileTypes: true });
     const files = entries.filter((e2) => e2.isFile() && e2.name.endsWith(".json"));
     if (files.length <= ASSET_CACHE_MAX_FILES)
       return;
     const withTime = await Promise.all(files.map(async (e2) => {
       const full = path16.join(dir, e2.name);
-      const st = await fs16.promises.stat(full).catch(() => void 0);
+      const st = await fs15.promises.stat(full).catch(() => void 0);
       return { full, at: st?.mtimeMs ?? 0 };
     }));
     withTime.sort((a2, b) => a2.at - b.at);
     for (const f2 of withTime.slice(0, withTime.length - ASSET_CACHE_MAX_FILES)) {
-      await fs16.promises.rm(f2.full, { force: true }).catch(() => {
+      await fs15.promises.rm(f2.full, { force: true }).catch(() => {
       });
     }
   } catch {
@@ -126676,14 +126632,14 @@ async function themeThumbFor(source) {
     return source;
   const thumb = path16.join(thumbDir(), path16.basename(source) + ".jpg");
   try {
-    if (!fs16.existsSync(thumb)) {
+    if (!fs15.existsSync(thumb) || fs15.statSync(thumb).mtimeMs < fs15.statSync(source).mtimeMs) {
       const exe = await ffmpegPath();
       if (!exe)
         return source;
-      fs16.mkdirSync(thumbDir(), { recursive: true });
+      fs15.mkdirSync(thumbDir(), { recursive: true });
       await execFileP(exe, ["-y", "-hide_banner", "-loglevel", "error", "-i", source, "-vf", "scale=160:-2", "-frames:v", "1", "-q:v", "4", thumb], { timeout: 2e4 });
     }
-    return fs16.existsSync(thumb) ? thumb : source;
+    return fs15.existsSync(thumb) ? thumb : source;
   } catch {
     return source;
   }
@@ -126697,31 +126653,46 @@ function withPinnedTheme(assets, config) {
   const b = parseInt(hex.slice(5, 7), 16);
   return { ...assets, theme: themeFromSourceColor(argbFromRgb(r2, g, b)) };
 }
+async function loadAssetVersion(sourcePath, version, includeDataUri, analysis) {
+  const existing = analysis ?? readAssetCache(sourcePath, version, includeDataUri);
+  if (existing && (!includeDataUri || existing.dataUri)) {
+    rememberAssets(sourcePath, version, existing);
+    return existing;
+  }
+  const sample = isLibraryWallpaperPath(sourcePath) ? await themeThumbFor(sourcePath) : sourcePath;
+  const assets = await loadWallpaper(sample, void 0, includeDataUri, existing);
+  if (!sameVersion(version, fs15.statSync(sourcePath)))
+    throw new Error("Wallpaper changed during decoding");
+  rememberAssets(sourcePath, version, assets);
+  writeAssetCache(sourcePath, version, assets);
+  return assets;
+}
+async function loadSourceAssets(wallpaperPath, config) {
+  const video = config.mediaType === "video";
+  if (video && !fs15.existsSync(wallpaperPath))
+    throw new Error("Missing wallpaper video");
+  const sourcePath = path16.resolve(video ? path16.join(path16.dirname(wallpaperPath), "poster.jpg") : wallpaperPath);
+  const includeDataUri = config.wallpaperVisible && !config.sceneVideoUrl && !isLibraryWallpaperPath(wallpaperPath);
+  const version = fs15.statSync(sourcePath);
+  const cached = assetsCache.get(sourcePath);
+  const current = cached && sameVersion(cached.version, version) ? cached.assets : void 0;
+  if (current && (!includeDataUri || current.dataUri)) {
+    rememberAssets(sourcePath, version, current);
+    return current;
+  }
+  const key = JSON.stringify([sourcePath, version.mtimeMs, version.ctimeMs, version.size, includeDataUri]);
+  let pending = pendingAssets.get(key);
+  if (!pending) {
+    pending = loadAssetVersion(sourcePath, version, includeDataUri, current).finally(() => pendingAssets.delete(key));
+    pendingAssets.set(key, pending);
+  }
+  return pending;
+}
 async function getAssets(config) {
-  const wallpaperPath = config.wallpaperPath;
-  if (!wallpaperPath || !fs16.existsSync(wallpaperPath))
-    return void 0;
-  const wallpaperStat = fs16.statSync(wallpaperPath);
-  const mtimeMs = wallpaperStat.mtimeMs;
-  const cached = assetsCache.get(wallpaperPath);
-  if (cached?.mtimeMs === mtimeMs) {
-    assetsCache.delete(wallpaperPath);
-    assetsCache.set(wallpaperPath, cached);
-    return withPinnedTheme(cached.assets, config);
-  }
-  const disk = readAssetCache(wallpaperPath, mtimeMs, wallpaperStat.size);
-  if (disk) {
-    rememberAssets(wallpaperPath, mtimeMs, disk);
-    return withPinnedTheme(disk, config);
-  }
-  const sourcePath = config.mediaType === "video" ? path16.join(path16.dirname(wallpaperPath), "poster.jpg") : await themeThumbFor(wallpaperPath);
-  if (!fs16.existsSync(sourcePath))
+  if (!config.wallpaperPath)
     return void 0;
   try {
-    const assets = await loadWallpaper(sourcePath);
-    rememberAssets(wallpaperPath, mtimeMs, assets);
-    writeAssetCache(wallpaperPath, mtimeMs, wallpaperStat.size, assets);
-    return withPinnedTheme(assets, config);
+    return withPinnedTheme(await loadSourceAssets(config.wallpaperPath, config), config);
   } catch {
     return void 0;
   }
@@ -126733,30 +126704,30 @@ function backupFile() {
   return path16.join(dataDir(), "config.backup.json");
 }
 function hasBackup() {
-  return fs16.existsSync(backupFile());
+  return fs15.existsSync(backupFile());
 }
 function weImportsFile() {
   return path16.join(dataDir(), "we-imports.json");
 }
 function loadWeImports() {
   try {
-    return JSON.parse(fs16.readFileSync(weImportsFile(), "utf8"));
+    return JSON.parse(fs15.readFileSync(weImportsFile(), "utf8"));
   } catch {
     return {};
   }
 }
 function saveWeImports(map) {
   try {
-    fs16.writeFileSync(weImportsFile(), JSON.stringify(map, null, 1));
+    fs15.writeFileSync(weImportsFile(), JSON.stringify(map, null, 1));
   } catch {
   }
 }
 function cachedSceneNames() {
   const names3 = /* @__PURE__ */ new Map();
   try {
-    for (const d of fs16.readdirSync(scenesCacheRoot())) {
+    for (const d of fs15.readdirSync(scenesCacheRoot())) {
       try {
-        const name = JSON.parse(fs16.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
+        const name = JSON.parse(fs15.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
         if (name && !/^[0-9a-f]{8}$/.test(name)) {
           names3.set(name, [...names3.get(name) ?? [], d]);
         }
@@ -126776,7 +126747,7 @@ function goalSessionsKey() {
   const parts = [];
   for (const file of [db, `${db}-wal`]) {
     try {
-      const st = fs16.statSync(file);
+      const st = fs15.statSync(file);
       parts.push(`${st.mtimeMs}:${st.size}`);
     } catch {
       parts.push("-");
@@ -126816,10 +126787,10 @@ function readChangelog() {
     return changelogCache;
   let markdown = null;
   try {
-    const here = path16.dirname(fileURLToPath(import.meta.url));
+    const here = path16.dirname(fileURLToPath2(import.meta.url));
     for (const dir of [path16.resolve(here, ".."), path16.resolve(here, "..", ".."), process.cwd()]) {
       try {
-        markdown = fs16.readFileSync(path16.join(dir, "CHANGES.md"), "utf8");
+        markdown = fs15.readFileSync(path16.join(dir, "CHANGES.md"), "utf8");
         break;
       } catch {
       }
@@ -126830,7 +126801,7 @@ function readChangelog() {
   return changelogCache;
 }
 function wasmAssetDir() {
-  const here = path16.dirname(fileURLToPath(import.meta.url));
+  const here = path16.dirname(fileURLToPath2(import.meta.url));
   const candidates = [
     path16.join(here, "wasm"),
     path16.join(here, "..", "..", "dist", "wasm"),
@@ -126838,7 +126809,7 @@ function wasmAssetDir() {
   ];
   for (const dir of candidates) {
     try {
-      if (fs16.statSync(path16.join(dir, "particles-manifest.json")).isFile())
+      if (fs15.statSync(path16.join(dir, "particles-manifest.json")).isFile())
         return dir;
     } catch {
     }
@@ -126907,7 +126878,7 @@ function publicConfig(config) {
     showOnUpdater: config.showOnUpdater === true,
     importRes: config.importRes ?? { mode: "auto" },
     fit: config.fit,
-    wallpaperSet: Boolean(config.wallpaperPath && fs16.existsSync(config.wallpaperPath)),
+    wallpaperSet: Boolean(config.wallpaperPath && fs15.existsSync(config.wallpaperPath)),
     hasBackup: hasBackup(),
     cdpPort: config.port,
     mediaType: config.mediaType ?? "image",
@@ -127058,14 +127029,29 @@ async function scrubTarget(target2) {
     conn.close();
   }
 }
-async function registerScript(session, source) {
-  const { identifier } = await session.conn.send("Page.addScriptToEvaluateOnNewDocument", { source });
-  return identifier;
+function ordered(operation) {
+  const result = sessionQueue.then(operation);
+  sessionQueue = result.then(() => {
+  }, () => {
+  });
+  return result;
 }
 async function holdSession(target2, config, apiPort, opts = {}) {
   if (!target2.webSocketDebuggerUrl)
     return;
   const conn = await CdpConnection.connect(target2.webSocketDebuggerUrl);
+  try {
+    await ordered(async () => {
+      if (shuttingDown)
+        throw new Error("Service is shutting down");
+      await installSession(target2.id, conn, { ...currentConfig(), port: config.port, apiPort }, apiPort, opts);
+    });
+  } catch (error) {
+    conn.close();
+    throw error;
+  }
+}
+async function installSession(targetId, conn, config, apiPort, opts) {
   await boundedSend(conn.send("Page.enable"), 4e3);
   await boundedSend(conn.send("Runtime.evaluate", {
     expression: `try { localStorage.removeItem('zcode-beautify:disabled'); } catch (e) {}`
@@ -127076,114 +127062,59 @@ async function holdSession(target2, config, apiPort, opts = {}) {
   const assets = await getAssets(config);
   const assetsMs = Date.now() - injectAt;
   const payload = buildPayload(lookConfigFor(config), assets, mediaToken);
-  const bootstrap = buildBootstrapScript({
-    css: payload.css,
-    wallpaperDataUri: payload.wallpaperDataUri,
-    videoSrc: payload.videoSrc,
-    posterSrc: payload.posterSrc,
-    fit: payload.fit,
-    transition: payload.transition,
-    kenBurns: payload.kenBurns,
-    videoVolume: payload.videoVolume,
-    chatLook: payload.chatLook,
-    bubbleLook: payload.bubbleLook,
-    prism: payload.prism,
-    spinnerLook: payload.taskSpinnerLook,
-    chatLoadLook: payload.chatLoadLook,
-    listPaging: payload.listPaging,
-    startupClean: payload.startupClean,
-    chatUi: payload.chatUi,
-    startupProbe: payload.startupProbe,
-    previewApi: payload.previewApi,
-    goalApi: payload.goalApi,
-    wallpaperRender: payload.wallpaperRender,
-    wallpaperEffects: payload.wallpaperEffects
-  });
-  const { identifier } = await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: bootstrap
-  }));
-  session.themeScriptId = identifier;
-  const bootEval = await boundedSend(conn.send("Runtime.evaluate", { expression: bootstrap, returnByValue: true }));
-  if (bootEval?.exceptionDetails) {
-    console.error(`serve: theme bootstrap threw \u2014 ${JSON.stringify(bootEval.exceptionDetails).slice(0, 400)}`);
-  }
+  const bootstrapBytes = await publishTheme(session, themeSnapshot(payload));
   if (opts.panel === false) {
-    held.set(target2.id, session);
+    held.set(targetId, session);
     return;
   }
   const app = target();
+  if (app.id === "codex") {
+    conn.on("Runtime.executionContextsCleared", () => {
+      session.panelReady = false;
+      session.documentRevision = (session.documentRevision ?? 0) + 1;
+    });
+    await boundedSend(attachCodexPanel(conn, apiPort, mediaToken));
+  }
   const panelScript = buildPanelScript(apiPort, mediaToken, config.startupClean !== false, {
     appName: app.appName,
     chatUi: app.supportsChatUi,
     hasUpdater: app.updaterUrlIncludes.length > 0
   });
-  await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", { source: panelScript }), 8e3);
-  const panelEval = await boundedSend(conn.send("Runtime.evaluate", { expression: panelScript, returnByValue: true }));
-  if (panelEval?.exceptionDetails) {
-    console.error(`serve: panel script threw \u2014 ${JSON.stringify(panelEval.exceptionDetails).slice(0, 400)}`);
-  }
+  await boundedSend(conn.send("Page.addScriptToEvaluateOnNewDocument", { source: forRenderer(panelScript) }), 8e3);
+  const revision = session.documentRevision;
+  const ready = await evaluateChecked(session, app.id === "codex" ? panelScript + "\n;" + codexPanelProbe : panelScript);
+  if (app.id === "codex")
+    session.panelReady = revision === session.documentRevision && ready === true;
   if (process.env.BEAUTIFY_TIMING === "1") {
     console.error(`serve: inject timing ${JSON.stringify({
-      target: target2.id,
+      target: targetId,
       totalMs: Date.now() - injectAt,
       assetsMs,
       assetCache: assets ? "loaded" : "none",
-      bootstrapChars: bootstrap.length,
+      bootstrapBytes,
       panelChars: panelScript.length
     })}`);
   }
-  held.set(target2.id, session);
-}
-function boundedSend(p2, ms = 8e3) {
-  return Promise.race([
-    p2,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("CDP send timed out")), ms))
-  ]);
+  held.set(targetId, session);
 }
 async function pushConfigToSessions(config) {
+  return ordered(() => pushOrdered(config));
+}
+async function pushOrdered(config) {
+  if (shuttingDown || held.size === 0)
+    return 0;
   const assets = await getAssets(config);
   const payload = buildPayload(lookConfigFor(config), assets, mediaToken);
-  const bootstrap = buildBootstrapScript({
-    css: payload.css,
-    wallpaperDataUri: payload.wallpaperDataUri,
-    videoSrc: payload.videoSrc,
-    posterSrc: payload.posterSrc,
-    fit: payload.fit,
-    transition: payload.transition,
-    kenBurns: payload.kenBurns,
-    videoVolume: payload.videoVolume,
-    chatLook: payload.chatLook,
-    bubbleLook: payload.bubbleLook,
-    prism: payload.prism,
-    spinnerLook: payload.taskSpinnerLook,
-    chatLoadLook: payload.chatLoadLook,
-    listPaging: payload.listPaging,
-    startupClean: payload.startupClean,
-    chatUi: payload.chatUi,
-    startupProbe: payload.startupProbe,
-    previewApi: payload.previewApi,
-    goalApi: payload.goalApi,
-    wallpaperRender: payload.wallpaperRender,
-    wallpaperEffects: payload.wallpaperEffects
-  });
+  const snapshot = themeSnapshot(payload);
   let ok = 0;
   for (const [id, session] of held) {
+    if (shuttingDown)
+      break;
     try {
-      if (session.themeScriptId) {
-        await session.conn.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId }).catch(() => {
-        });
-      }
-      session.themeScriptId = await boundedSend(registerScript(session, bootstrap));
-      const evalRes = await boundedSend(session.conn.send("Runtime.evaluate", { expression: bootstrap, returnByValue: true }));
-      if (evalRes?.exceptionDetails) {
-        console.warn(`serve: bootstrap threw in a held session: ${JSON.stringify(evalRes.exceptionDetails).slice(0, 300)}`);
-      }
+      await publishTheme(session, snapshot);
       const vv = Math.max(0, Math.min(100, Math.round(payload.videoVolume ?? 0)));
-      await boundedSend(session.conn.send("Runtime.evaluate", {
-        expression: `(function(){var v=document.getElementById('zcode-beautify-video');if(v){v.muted=${JSON.stringify(vv === 0)};v.volume=${(vv / 100).toFixed(3)};}})()`,
-        returnByValue: true
-      })).catch(() => {
-      });
+      if (payload.videoSrc)
+        await evaluateChecked(session, `(function(){var video=document.getElementById('zcode-beautify-video');if(video){video.muted=${JSON.stringify(vv === 0)};video.volume=${(vv / 100).toFixed(3)};}})()`);
       ok++;
     } catch {
       session.conn.close();
@@ -127199,8 +127130,15 @@ async function poll(config, apiPort) {
     const targets = pickRendererTargets(await listTargets(config.port));
     const current = new Set(targets.map((t2) => t2.id));
     for (const [id, session] of [...held]) {
+      const revision = session.documentRevision;
+      const checkPanel = session.panelReady !== void 0;
       const alive = await Promise.race([
-        session.conn.send("Runtime.evaluate", { expression: "1" }).then(() => true, () => false),
+        session.conn.send("Runtime.evaluate", { expression: checkPanel ? forRenderer(codexPanelProbe) : "1" }).then((result) => {
+          if (checkPanel && revision === session.documentRevision) {
+            session.panelReady = current.has(id) && !result?.exceptionDetails && result?.result?.value === true;
+          }
+          return true;
+        }, () => false),
         new Promise((r2) => setTimeout(() => r2(false), 1500))
       ]);
       if (!alive) {
@@ -127258,6 +127196,10 @@ async function poll(config, apiPort) {
     }
     return { reachable: true, rendererTargets: targets.length, held: held.size, settled: targets.length > 0 && held.size >= targets.length };
   } catch {
+    for (const session of held.values()) {
+      if (session.panelReady)
+        session.panelReady = false;
+    }
     return { reachable: false, rendererTargets: 0, held: held.size, settled: false };
   }
 }
@@ -127279,7 +127221,7 @@ async function existingServePid(apiPort) {
       signal: AbortSignal.timeout(1e3)
     });
     const body = await res.json();
-    return body?.service === "zcode-beautify" ? body.pid : void 0;
+    return body?.service === (target().id === "codex" ? "codex-beautify" : "zcode-beautify") && (body.target ?? "zcode") === target().id ? body.pid : void 0;
   } catch {
     return void 0;
   }
@@ -127303,15 +127245,15 @@ function readBody(req) {
 }
 function migrateLegacySpinnerFiles() {
   try {
-    fs16.mkdirSync(spinnerDir(), { recursive: true });
+    fs15.mkdirSync(spinnerDir(), { recursive: true });
     let moved = false;
     for (const ext of [".gif", ".png", ".webp", ".jpg", ".jpeg", ".bmp", ".svg"]) {
       const legacy = path16.join(dataDir(), "spinner" + ext);
-      if (!fs16.existsSync(legacy))
+      if (!fs15.existsSync(legacy))
         continue;
       const dest = path16.join(spinnerDir(), "spinner" + ext);
-      fs16.rmSync(dest, { force: true });
-      fs16.renameSync(legacy, dest);
+      fs15.rmSync(dest, { force: true });
+      fs15.renameSync(legacy, dest);
       moved = true;
       console.log(`serve: migrated spinner icon ${path16.basename(legacy)} \u2192 spinner/`);
     }
@@ -127347,6 +127289,7 @@ async function resolveCdpPort(preferred) {
 }
 async function startServe(opts) {
   shuttingDown = false;
+  const codexId = target().id === "codex" ? installationId() : void 0;
   const requestedCdpPort = opts.cdpPort;
   const apiPort = opts.apiPort;
   let cdpPort = requestedCdpPort;
@@ -127365,7 +127308,7 @@ async function startServe(opts) {
   const historyFile = () => path16.join(dataDir(), "history.json");
   function readHistory() {
     try {
-      return JSON.parse(fs16.readFileSync(historyFile(), "utf8"));
+      return JSON.parse(fs15.readFileSync(historyFile(), "utf8"));
     } catch {
       return [];
     }
@@ -127374,24 +127317,25 @@ async function startServe(opts) {
     try {
       const list = readHistory().filter((e2) => e2.hash !== entry.hash || e2.path !== entry.path);
       list.unshift({ at: Date.now(), ...entry });
-      fs16.writeFileSync(historyFile(), JSON.stringify(list.slice(0, 20), null, 2));
+      fs15.writeFileSync(historyFile(), JSON.stringify(list.slice(0, 20), null, 2));
     } catch {
     }
   }
-  const runtimeConfig = () => ({ ...currentConfig(), port: cdpPort });
+  const runtimeConfig = () => ({ ...currentConfig(), apiPort, port: cdpPort });
   const persisted = (config) => ({
     ...config,
-    port: currentConfig().port
+    port: currentConfig().port,
+    apiPort: currentConfig().apiPort
   });
   const applyRef = async (ref) => {
     const config = runtimeConfig();
     if (typeof ref.hash === "string") {
       const loopPath = path16.join(scenesCacheRoot(), ref.hash, "loop.mp4");
-      if (!fs16.existsSync(loopPath))
+      if (!fs15.existsSync(loopPath))
         throw new Error("unknown scene hash");
       let label = ref.hash.slice(0, 8);
       try {
-        label = JSON.parse(fs16.readFileSync(path16.join(scenesCacheRoot(), ref.hash, "name.json"), "utf8")).name || label;
+        label = JSON.parse(fs15.readFileSync(path16.join(scenesCacheRoot(), ref.hash, "name.json"), "utf8")).name || label;
       } catch {
       }
       const next = {
@@ -127406,7 +127350,7 @@ async function startServe(opts) {
       recordHistory({ label, kind: "video", hash: ref.hash, thumbUrl: `http://127.0.0.1:${apiPort}/media/poster/${ref.hash}.jpg` });
       return { windows: await pushConfigToSessions(next).catch(() => 0) };
     }
-    if (typeof ref.path === "string" && fs16.existsSync(ref.path)) {
+    if (typeof ref.path === "string" && fs15.existsSync(ref.path)) {
       const next = {
         ...config,
         wallpaperPath: ref.path,
@@ -127427,8 +127371,8 @@ async function startServe(opts) {
     throw new Error(`a beautify service is already running on http://127.0.0.1:${apiPort} (pid ${already}) \u2014 open its panel, or stop that process first`);
   }
   try {
-    fs16.mkdirSync(dataDir(), { recursive: true });
-    fs16.writeFileSync(path16.join(dataDir(), "serve.token"), mediaToken, { encoding: "utf8" });
+    fs15.mkdirSync(dataDir(), { recursive: true });
+    fs15.writeFileSync(path16.join(dataDir(), "serve.token"), mediaToken, { encoding: "utf8" });
   } catch {
   }
   const server = http.createServer((req, res) => {
@@ -127461,6 +127405,10 @@ async function startServe(opts) {
           return;
         }
       }
+      if (target().id === "codex" && req.method === "POST" && url.pathname === "/api/refresh") {
+        sendJson(res, 200, { windows: await pushConfigToSessions(runtimeConfig()) });
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/api/config") {
         sendJson(res, 200, publicConfig(runtimeConfig()));
         return;
@@ -127468,33 +127416,25 @@ async function startServe(opts) {
       if (req.method === "POST" && url.pathname === "/api/config") {
         const raw = JSON.parse(await readBody(req));
         const patch = sanitize(raw);
-        const stored = runtimeConfig();
-        const config = { ...stored, ...patch };
-        if (patch.wallpaperRender) {
-          config.wallpaperRender = mergeWallpaperRender(stored.wallpaperRender, raw?.wallpaperRender);
-        }
-        if (patch.wallpaperEffects) {
-          config.wallpaperEffects = mergeWallpaperEffects(stored.wallpaperEffects, raw?.wallpaperEffects);
-        }
-        if (config.dayNight?.enabled && (patch.dim !== void 0 || patch.blur !== void 0)) {
-          const dn = config.dayNight;
-          const day = isDayPeriod(dn);
-          if (patch.dim !== void 0) {
-            if (day)
-              dn.dayDim = patch.dim;
-            else
-              dn.nightDim = patch.dim;
-            config.dim = patch.dim;
+        const saved = updateConfig((stored) => {
+          const next = { ...DEFAULT_CONFIG, ...stored, ...patch };
+          if (patch.wallpaperRender) {
+            next.wallpaperRender = mergeWallpaperRender(stored.wallpaperRender, raw?.wallpaperRender);
           }
-          if (patch.blur !== void 0) {
-            if (day)
-              dn.dayBlur = patch.blur;
-            else
-              dn.nightBlur = patch.blur;
-            config.blur = patch.blur;
+          if (patch.wallpaperEffects) {
+            next.wallpaperEffects = mergeWallpaperEffects(stored.wallpaperEffects, raw?.wallpaperEffects);
           }
-        }
-        saveConfig(persisted(config));
+          const schedule = next.dayNight;
+          if (schedule?.enabled) {
+            const day = isDayPeriod(schedule);
+            if (patch.dim !== void 0)
+              schedule[day ? "dayDim" : "nightDim"] = patch.dim;
+            if (patch.blur !== void 0)
+              schedule[day ? "dayBlur" : "nightBlur"] = patch.blur;
+          }
+          return next;
+        });
+        const config = { ...DEFAULT_CONFIG, ...saved, port: cdpPort, apiPort };
         const windows = await pushConfigToSessions(config).catch(() => 0);
         sendJson(res, 200, { ok: true, windows, ...publicConfig(config) });
         return;
@@ -127510,19 +127450,14 @@ async function startServe(opts) {
           throw new Error(`image too large (max ${MAX_WALLPAPER_BYTES / 1024 / 1024} MB)`);
         }
         const config = runtimeConfig();
-        fs16.mkdirSync(dataDir(), { recursive: true });
+        fs15.mkdirSync(dataDir(), { recursive: true });
         const ext = IMAGE_EXT[m[1]];
         const safeBase = (typeof body?.name === "string" ? path16.basename(body.name) : "wallpaper").replace(/[\\/:*?"<>|]/g, "_").replace(new RegExp("\\" + ext + "$", "i"), "").trim() || "wallpaper";
         let dest = path16.join(dataDir(), safeBase + ext);
-        for (let i2 = 2; fs16.existsSync(dest); i2++) {
+        for (let i2 = 2; fs15.existsSync(dest); i2++) {
           dest = path16.join(dataDir(), `${safeBase}(${i2})${ext}`);
         }
-        fs16.writeFileSync(dest, bytes);
-        const themeSrc = await themeThumbFor(dest);
-        const destStat = fs16.statSync(dest);
-        const uploadedAssets = await loadWallpaper(themeSrc);
-        rememberAssets(dest, destStat.mtimeMs, uploadedAssets);
-        writeAssetCache(dest, destStat.mtimeMs, destStat.size, uploadedAssets);
+        fs15.writeFileSync(dest, bytes);
         const nextCfg = {
           ...config,
           wallpaperPath: dest,
@@ -127530,6 +127465,7 @@ async function startServe(opts) {
           sceneHash: void 0,
           sceneVideoUrl: void 0
         };
+        await loadSourceAssets(dest, nextCfg);
         saveConfig(persisted(nextCfg));
         recordHistory({ label: safeBase + ext, kind: "image", path: dest, thumbUrl: `http://127.0.0.1:${apiPort}/media/lib/${encodeURIComponent(path16.basename(dest))}` });
         const windows = await pushConfigToSessions(nextCfg).catch(() => 0);
@@ -127550,15 +127486,15 @@ async function startServe(opts) {
         const ext = m[1] === "image/svg+xml" ? ".svg" : IMAGE_EXT[m[1]];
         const base = slot === "running" ? "spinner" : slot === "fab" ? "fab" : "spinner-" + slot;
         const dest = path16.join(spinnerDir(), base + ext);
-        fs16.mkdirSync(spinnerDir(), { recursive: true });
+        fs15.mkdirSync(spinnerDir(), { recursive: true });
         for (const old of [...Object.values(IMAGE_EXT), ".svg", ".jpeg"]) {
           if (old !== ext)
-            fs16.rmSync(path16.join(spinnerDir(), base + old), { force: true });
+            fs15.rmSync(path16.join(spinnerDir(), base + old), { force: true });
         }
         for (const old of [...Object.values(IMAGE_EXT), ".svg", ".jpeg"]) {
-          fs16.rmSync(path16.join(dataDir(), base + old), { force: true });
+          fs15.rmSync(path16.join(dataDir(), base + old), { force: true });
         }
-        fs16.writeFileSync(dest, bytes);
+        fs15.writeFileSync(dest, bytes);
         const config = runtimeConfig();
         if (slot === "fab") {
           const look2 = normalizeFabLook(config.fabLook);
@@ -127597,22 +127533,9 @@ async function startServe(opts) {
       }
       if (req.method === "POST" && url.pathname === "/api/reset") {
         const stored = loadConfig();
-        if (stored.wallpaperPath && fs16.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
-          fs16.mkdirSync(dataDir(), { recursive: true });
-          fs16.writeFileSync(backupFile(), JSON.stringify(stored));
-        }
-        for (const [id, session] of held) {
-          try {
-            if (session.themeScriptId) {
-              await session.conn.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId }).catch(() => {
-              });
-              session.themeScriptId = void 0;
-            }
-            await session.conn.send("Runtime.evaluate", { expression: buildResetScript() });
-          } catch {
-            session.conn.close();
-            held.delete(id);
-          }
+        if (stored.wallpaperPath && fs15.existsSync(stored.wallpaperPath) || stored.prism?.enabled === true) {
+          fs15.mkdirSync(dataDir(), { recursive: true });
+          fs15.writeFileSync(backupFile(), JSON.stringify(stored));
         }
         stopRotationTimers();
         const storedRot = stored.rotation ? normalizeRotation(stored.rotation) : void 0;
@@ -127630,6 +127553,17 @@ async function startServe(opts) {
           ...cleared ? { rotation: cleared } : {}
         };
         saveConfig(resetCfg);
+        await ordered(async () => {
+          for (const [id, session] of held) {
+            try {
+              await clearTheme(session);
+              await evaluateChecked(session, buildResetScript());
+            } catch {
+              session.conn.close();
+              held.delete(id);
+            }
+          }
+        });
         assetsCache.clear();
         sendJson(res, 200, { ok: true, hasBackup: true });
         return;
@@ -127637,7 +127571,7 @@ async function startServe(opts) {
       if (req.method === "POST" && url.pathname === "/api/restore") {
         let saved;
         try {
-          saved = JSON.parse(fs16.readFileSync(backupFile(), "utf8"));
+          saved = JSON.parse(fs15.readFileSync(backupFile(), "utf8"));
         } catch {
           throw new Error("no wallpaper backup available");
         }
@@ -127651,10 +127585,14 @@ async function startServe(opts) {
         const exp = loadConfig().experimental;
         sendJson(res, 200, {
           ok: true,
-          service: "zcode-beautify",
+          service: target().id === "codex" ? "codex-beautify" : "zcode-beautify",
           // Which client this daemon serves — the MCP bootstrap and the CLI
           // must never attach to a daemon that beautifies the other app.
           target: target().id,
+          ...codexId === void 0 ? {} : {
+            installationId: codexId,
+            panelCount: shuttingDown ? 0 : [...held.values()].filter((session) => session.panelReady && session.conn.isOpen).length
+          },
           pid: process.pid,
           version: VERSION,
           uptimeMs: Date.now() - startedAt,
@@ -127687,6 +127625,10 @@ async function startServe(opts) {
         sendJson(res, 200, { ok: true, cleared, purged, launchers });
         console.log(`serve: experimental disable \u2014 cleared ${cleared} held session(s), purged ${purged} live renderer(s); stopping`);
         setTimeout(() => process.exit(0), 200).unref();
+        return;
+      }
+      if (target().id === "codex" && ["/api/session-preview", "/api/goal-sessions", "/api/update-check"].includes(url.pathname)) {
+        sendJson(res, 404, { error: "Unavailable for Codex" });
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/update-check") {
@@ -127758,12 +127700,12 @@ async function startServe(opts) {
           } else {
             const dir = (() => {
               try {
-                return fs16.statSync(scenePath).isDirectory() ? scenePath : path16.dirname(scenePath);
+                return fs15.statSync(scenePath).isDirectory() ? scenePath : path16.dirname(scenePath);
               } catch {
                 return scenePath;
               }
             })();
-            const probe = JSON.parse(fs16.readFileSync(path16.join(dir, "project.json"), "utf8"));
+            const probe = JSON.parse(fs15.readFileSync(path16.join(dir, "project.json"), "utf8"));
             const w = Number(probe?.general?.properties?.width);
             const h = Number(probe?.general?.properties?.height);
             if (w >= 256 && w <= 3840)
@@ -127800,7 +127742,7 @@ async function startServe(opts) {
           let label = result.hash.slice(0, 8);
           let named = false;
           try {
-            label = JSON.parse(fs16.readFileSync(path16.join(scenesCacheRoot(), result.hash, "name.json"), "utf8")).name || label;
+            label = JSON.parse(fs15.readFileSync(path16.join(scenesCacheRoot(), result.hash, "name.json"), "utf8")).name || label;
             named = true;
           } catch {
           }
@@ -127809,7 +127751,7 @@ async function startServe(opts) {
             if (fallback) {
               label = fallback;
               try {
-                fs16.writeFileSync(path16.join(scenesCacheRoot(), result.hash, "name.json"), JSON.stringify({ name: fallback }));
+                fs15.writeFileSync(path16.join(scenesCacheRoot(), result.hash, "name.json"), JSON.stringify({ name: fallback }));
               } catch {
               }
             }
@@ -127861,15 +127803,15 @@ async function startServe(opts) {
       if (req.method === "GET" && url.pathname === "/api/library") {
         let fav = { hashes: [], paths: [] };
         try {
-          fav = JSON.parse(fs16.readFileSync(path16.join(dataDir(), "favorites.json"), "utf8"));
+          fav = JSON.parse(fs15.readFileSync(path16.join(dataDir(), "favorites.json"), "utf8"));
         } catch {
         }
         const images = [];
-        for (const f2 of fs16.readdirSync(dataDir())) {
+        for (const f2 of fs15.readdirSync(dataDir())) {
           if (/\.(jpe?g|png|webp|bmp)$/i.test(f2)) {
             try {
               const p2 = path16.join(dataDir(), f2);
-              images.push({ name: f2, path: p2, mtimeMs: fs16.statSync(p2).mtimeMs, favorite: fav.paths.includes(path16.resolve(p2)) });
+              images.push({ name: f2, path: p2, mtimeMs: fs15.statSync(p2).mtimeMs, favorite: fav.paths.includes(path16.resolve(p2)) });
             } catch {
             }
           }
@@ -127882,13 +127824,13 @@ async function startServe(opts) {
         }
         const scenes = [];
         try {
-          for (const d of fs16.readdirSync(scenesCacheRoot())) {
+          for (const d of fs15.readdirSync(scenesCacheRoot())) {
             const loop = path16.join(scenesCacheRoot(), d, "loop.mp4");
             try {
-              const st = fs16.statSync(loop);
+              const st = fs15.statSync(loop);
               let name;
               try {
-                name = JSON.parse(fs16.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
+                name = JSON.parse(fs15.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
               } catch {
               }
               scenes.push({ hash: d, name, sizeBytes: st.size, mtimeMs: st.mtimeMs, favorite: fav.hashes.includes(d) });
@@ -127910,9 +127852,9 @@ async function startServe(opts) {
           throw new Error("invalid name");
         if (body?.kind === "scene" && typeof body?.hash === "string" && /^[a-f0-9]{8,64}$/.test(body.hash)) {
           const dir = path16.join(scenesCacheRoot(), body.hash);
-          if (!fs16.existsSync(dir))
+          if (!fs15.existsSync(dir))
             throw new Error("unknown scene hash");
-          fs16.writeFileSync(path16.join(dir, "name.json"), JSON.stringify({ name }));
+          fs15.writeFileSync(path16.join(dir, "name.json"), JSON.stringify({ name }));
           sendJson(res, 200, { ok: true });
           return;
         }
@@ -127952,9 +127894,9 @@ async function startServe(opts) {
             throw new Error("\u8BE5\u58C1\u7EB8\u6B63\u5728\u4F7F\u7528\u4E2D \u2014 \u5148\u5207\u6362\u5230\u5176\u4ED6\u58C1\u7EB8\u518D\u5220\u9664");
           }
           const dir = path16.join(scenesCacheRoot(), body.hash);
-          if (!fs16.existsSync(dir))
+          if (!fs15.existsSync(dir))
             throw new Error("unknown scene hash");
-          fs16.rmSync(dir, { recursive: true, force: true });
+          fs15.rmSync(dir, { recursive: true, force: true });
           dropFromPlans((e2) => e2.hash === body.hash);
           sendJson(res, 200, { ok: true });
           return;
@@ -127967,10 +127909,10 @@ async function startServe(opts) {
           if (!isInsideDataDir(target2) || !/\.(jpe?g|png|webp|bmp)$/i.test(target2)) {
             throw new Error("only plugin-managed wallpapers can be deleted here");
           }
-          fs16.rmSync(target2, { force: true });
+          fs15.rmSync(target2, { force: true });
           const thumb = path16.join(thumbDir(), path16.basename(target2) + ".jpg");
           if (isInsideDataDir(thumb))
-            fs16.rmSync(thumb, { force: true });
+            fs15.rmSync(thumb, { force: true });
           dropFromPlans((e2) => Boolean(e2.path && path16.resolve(e2.path) === target2));
           sendJson(res, 200, { ok: true });
           return;
@@ -128039,17 +127981,17 @@ async function startServe(opts) {
         let scenesBytes = 0;
         const entries = [];
         try {
-          for (const d of fs16.readdirSync(scenesCacheRoot())) {
+          for (const d of fs15.readdirSync(scenesCacheRoot())) {
             try {
               let size = 0;
               const walk = (dir) => {
-                for (const f2 of fs16.readdirSync(dir, { withFileTypes: true })) {
+                for (const f2 of fs15.readdirSync(dir, { withFileTypes: true })) {
                   const p2 = path16.join(dir, f2.name);
                   if (f2.isDirectory())
                     walk(p2);
                   else {
                     try {
-                      size += fs16.statSync(p2).size;
+                      size += fs15.statSync(p2).size;
                     } catch {
                     }
                   }
@@ -128058,7 +128000,7 @@ async function startServe(opts) {
               walk(path16.join(scenesCacheRoot(), d));
               let name;
               try {
-                name = JSON.parse(fs16.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
+                name = JSON.parse(fs15.readFileSync(path16.join(scenesCacheRoot(), d, "name.json"), "utf8")).name;
               } catch {
               }
               entries.push({ hash: d, name, sizeBytes: size });
@@ -128070,9 +128012,9 @@ async function startServe(opts) {
         }
         let thumbsBytes = 0;
         try {
-          for (const f2 of fs16.readdirSync(thumbDir())) {
+          for (const f2 of fs15.readdirSync(thumbDir())) {
             try {
-              thumbsBytes += fs16.statSync(path16.join(thumbDir(), f2)).size;
+              thumbsBytes += fs15.statSync(path16.join(thumbDir(), f2)).size;
             } catch {
             }
           }
@@ -128090,16 +128032,16 @@ async function startServe(opts) {
         let skipped = 0;
         let savedBytes = 0;
         try {
-          for (const d of fs16.readdirSync(scenesCacheRoot())) {
+          for (const d of fs15.readdirSync(scenesCacheRoot())) {
             const loop = path16.join(scenesCacheRoot(), d, "loop.mp4");
             try {
-              if (!fs16.statSync(loop).isFile())
+              if (!fs15.statSync(loop).isFile())
                 continue;
               if (config.sceneHash === d) {
                 skipped++;
                 continue;
               }
-              const before = fs16.statSync(loop).size;
+              const before = fs15.statSync(loop).size;
               const tmp = `${loop}.cmp-${process.pid}.mp4`;
               await execFileP(ff, [
                 "-y",
@@ -128125,13 +128067,13 @@ async function startServe(opts) {
                 "-an",
                 tmp
               ], { timeout: 3e5 });
-              const after = fs16.statSync(tmp).size;
+              const after = fs15.statSync(tmp).size;
               if (after > 0 && after < before) {
-                fs16.renameSync(tmp, loop);
+                fs15.renameSync(tmp, loop);
                 done++;
                 savedBytes += before - after;
               } else {
-                fs16.rmSync(tmp, { force: true });
+                fs15.rmSync(tmp, { force: true });
               }
             } catch {
             }
@@ -128145,11 +128087,11 @@ async function startServe(opts) {
         const config = runtimeConfig();
         let removed = 0;
         try {
-          for (const d of fs16.readdirSync(scenesCacheRoot())) {
+          for (const d of fs15.readdirSync(scenesCacheRoot())) {
             if (config.sceneHash === d)
               continue;
             try {
-              fs16.rmSync(path16.join(scenesCacheRoot(), d), { recursive: true, force: true });
+              fs15.rmSync(path16.join(scenesCacheRoot(), d), { recursive: true, force: true });
               removed++;
             } catch {
             }
@@ -128159,7 +128101,7 @@ async function startServe(opts) {
         if (removed) {
           const rot = normalizeRotation(runtimeConfig().rotation);
           for (const plan of rot.plans)
-            plan.entries = plan.entries.filter((e2) => !e2.hash || fs16.existsSync(path16.join(scenesCacheRoot(), e2.hash, "loop.mp4")));
+            plan.entries = plan.entries.filter((e2) => !e2.hash || fs15.existsSync(path16.join(scenesCacheRoot(), e2.hash, "loop.mp4")));
           saveConfig(persisted({ ...runtimeConfig(), rotation: rot }));
           if (rot.enabled)
             startRotation(true);
@@ -128210,11 +128152,11 @@ async function startServe(opts) {
         if (patch.wallpaperEffects) {
           withWp.wallpaperEffects = mergeWallpaperEffects(storedCfg.wallpaperEffects, incoming.wallpaperEffects);
         }
-        if (typeof incoming.wallpaperPath === "string" && fs16.existsSync(incoming.wallpaperPath)) {
+        if (typeof incoming.wallpaperPath === "string" && fs15.existsSync(incoming.wallpaperPath)) {
           withWp.wallpaperPath = incoming.wallpaperPath;
           withWp.mediaType = incoming.mediaType === "video" ? "video" : "image";
           withWp.sceneHash = typeof incoming.sceneHash === "string" ? incoming.sceneHash : void 0;
-          if (withWp.sceneHash && (!/^[a-f0-9]{8,64}$/.test(withWp.sceneHash) || !fs16.existsSync(path16.join(scenesCacheRoot(), withWp.sceneHash, "loop.mp4")))) {
+          if (withWp.sceneHash && (!/^[a-f0-9]{8,64}$/.test(withWp.sceneHash) || !fs15.existsSync(path16.join(scenesCacheRoot(), withWp.sceneHash, "loop.mp4")))) {
             withWp.sceneHash = void 0;
             withWp.mediaType = "image";
           }
@@ -128231,8 +128173,8 @@ async function startServe(opts) {
       if (req.method === "POST" && url.pathname === "/api/open-folder") {
         const body = JSON.parse(await readBody(req));
         const target2 = body?.target === "scenes" ? scenesCacheRoot() : body?.target === "thumbs" ? thumbDir() : dataDir();
-        fs16.mkdirSync(target2, { recursive: true });
-        const opener = spawn5(...openFolderCommand(target2), { detached: true, stdio: "ignore" });
+        fs15.mkdirSync(target2, { recursive: true });
+        const opener = spawn4(...openFolderCommand(target2), { detached: true, stdio: "ignore" });
         opener.on("error", () => void 0);
         opener.unref();
         sendJson(res, 200, { ok: true, path: target2 });
@@ -128261,7 +128203,7 @@ async function startServe(opts) {
       const favoritesFile = () => path16.join(dataDir(), "favorites.json");
       const readFavorites = () => {
         try {
-          return JSON.parse(fs16.readFileSync(favoritesFile(), "utf8"));
+          return JSON.parse(fs15.readFileSync(favoritesFile(), "utf8"));
         } catch {
           return { hashes: [], paths: [] };
         }
@@ -128283,7 +128225,7 @@ async function startServe(opts) {
         } else {
           throw new Error("hash or path required");
         }
-        fs16.writeFileSync(favoritesFile(), JSON.stringify(fav, null, 2));
+        fs15.writeFileSync(favoritesFile(), JSON.stringify(fav, null, 2));
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -128291,7 +128233,7 @@ async function startServe(opts) {
         const config = runtimeConfig();
         const sourcePath = config.mediaType === "video" && config.sceneHash ? path16.join(scenesCacheRoot(), config.sceneHash, "poster.jpg") : config.wallpaperPath ? await themeThumbFor(config.wallpaperPath) : void 0;
         let colors = [];
-        if (sourcePath && fs16.existsSync(sourcePath)) {
+        if (sourcePath && fs15.existsSync(sourcePath)) {
           try {
             colors = await extractPalette(sourcePath);
           } catch {
@@ -128332,11 +128274,11 @@ async function startServe(opts) {
             type: it.type,
             dir: it.dir,
             importable: it.importable,
-            imported: Boolean(it.imported || map[it.dir.toLowerCase()] && fs16.existsSync(path16.join(scenesCacheRoot(), map[it.dir.toLowerCase()].hash, "loop.mp4"))),
+            imported: Boolean(it.imported || map[it.dir.toLowerCase()] && fs15.existsSync(path16.join(scenesCacheRoot(), map[it.dir.toLowerCase()].hash, "loop.mp4"))),
             source: it.source,
             folder: it.folder ?? null,
-            videoUrl: it.videoFile ? `/media/we-video?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(path16.basename(it.videoFile))}` : null,
-            previewUrl: it.previewName ? `/media/we-preview?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(it.previewName)}` : null
+            videoUrl: it.videoFile ? target().id === "codex" ? codexFileUrl(path16.join(it.dir, path16.basename(it.videoFile))) : `/media/we-video?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(path16.basename(it.videoFile))}` : null,
+            previewUrl: it.previewName ? target().id === "codex" ? codexFileUrl(path16.join(it.dir, path16.basename(it.previewName))) : `/media/we-preview?s=${it.source}&id=${encodeURIComponent(it.id)}&f=${encodeURIComponent(it.previewName)}` : null
           }))
         });
         return;
@@ -128512,14 +128454,12 @@ async function startServe(opts) {
     }
   }
   async function teardownHeldSessions() {
+    await sessionQueue;
     let cleared = 0;
     for (const [id, session] of held) {
       try {
-        if (session.themeScriptId) {
-          await boundedSend(session.conn.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: session.themeScriptId }), 5e3).catch(() => {
-          });
-          session.themeScriptId = void 0;
-        }
+        await clearTheme(session).catch(() => {
+        });
         await boundedSend(session.conn.send("Runtime.evaluate", {
           expression: buildResetScript("zcode-beautify", { disable: true })
         }), 5e3);
@@ -128709,9 +128649,9 @@ async function startServe(opts) {
   let fastUntil = Date.now() + POLL_BURST_MS;
   let lastTargets = pollState.rendererTargets;
   let lastResolveAt = Date.now();
-  let delay = pollState.settled ? POLL_MS : POLL_FAST_MS;
+  let delay2 = pollState.settled ? POLL_MS : POLL_FAST_MS;
   for (; ; ) {
-    await new Promise((r2) => setTimeout(r2, delay));
+    await new Promise((r2) => setTimeout(r2, delay2));
     if (await stopIfHostDisabled())
       return;
     pollState = await poll(runtimeConfig(), apiPort);
@@ -128726,7 +128666,7 @@ async function startServe(opts) {
       lastTargets = pollState.rendererTargets;
       fastUntil = Date.now() + POLL_BURST_MS;
     }
-    delay = pollState.settled ? POLL_MS : Date.now() < fastUntil ? POLL_FAST_MS : POLL_MS;
+    delay2 = pollState.settled ? POLL_MS : Date.now() < fastUntil ? POLL_FAST_MS : POLL_MS;
   }
 }
 function validPlanEntries(mode, raw) {
@@ -128738,7 +128678,7 @@ function validPlanEntries(mode, raw) {
     if (!e2 || typeof e2 !== "object")
       continue;
     const { seconds, time, hash, path: imgPath } = e2;
-    const ref = typeof hash === "string" && /^[a-f0-9]{8,64}$/.test(hash) && fs16.existsSync(path16.join(scenesCacheRoot(), hash, "loop.mp4")) ? { hash } : typeof imgPath === "string" && fs16.existsSync(imgPath) ? { path: imgPath } : void 0;
+    const ref = typeof hash === "string" && /^[a-f0-9]{8,64}$/.test(hash) && fs15.existsSync(path16.join(scenesCacheRoot(), hash, "loop.mp4")) ? { hash } : typeof imgPath === "string" && fs15.existsSync(imgPath) ? { path: imgPath } : void 0;
     if (!ref)
       continue;
     if (mode === "schedule") {
@@ -128810,7 +128750,7 @@ $d.Filter = '\u52A8\u6001\u58C1\u7EB8 (*.pkg;*.json;*.gif;*.jpg;*.png;*.mp4;*.we
 $d.Multiselect = $true
 if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }`;
   try {
-    const { stdout } = await promisify4(execFile4)("powershell", ["-STA", "-NoProfile", "-Command", script], { timeout: 3e5, windowsHide: true });
+    const { stdout } = await promisify4(execFile5)("powershell", ["-STA", "-NoProfile", "-Command", script], { timeout: 3e5, windowsHide: true });
     return stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean);
   } catch {
     return [];
@@ -128825,16 +128765,16 @@ function renameLibraryImage(oldPath, name) {
   let newPath = path16.join(path16.dirname(oldPath), safe + ext);
   if (path16.resolve(newPath) !== path16.resolve(oldPath)) {
     if (newPath.toLowerCase() !== path16.resolve(oldPath).toLowerCase()) {
-      for (let i2 = 2; fs16.existsSync(newPath); i2++) {
+      for (let i2 = 2; fs15.existsSync(newPath); i2++) {
         newPath = path16.join(path16.dirname(oldPath), `${safe}(${i2})${ext}`);
       }
     }
-    fs16.renameSync(oldPath, newPath);
+    fs15.renameSync(oldPath, newPath);
   }
   const oldThumb = path16.join(thumbDir(), path16.basename(oldPath) + ".jpg");
-  if (fs16.existsSync(oldThumb)) {
+  if (fs15.existsSync(oldThumb)) {
     try {
-      fs16.renameSync(oldThumb, path16.join(thumbDir(), path16.basename(newPath) + ".jpg"));
+      fs15.renameSync(oldThumb, path16.join(thumbDir(), path16.basename(newPath) + ".jpg"));
     } catch {
     }
   }
@@ -128844,7 +128784,7 @@ function isInsideDataDir(target2) {
   const rel = path16.relative(path16.resolve(dataDir()), path16.resolve(target2));
   return rel !== "" && !rel.startsWith("..");
 }
-var MAX_WALLPAPER_BYTES, MAX_BODY_BYTES, POLL_MS, POLL_FAST_MS, POLL_BURST_MS, HOST_DISABLE_GRACE_MS, assetsCache, ASSET_CACHE_SCHEMA, ASSET_CACHE_MAX_DATA_URI, ASSET_CACHE_MAX_FILES, ffmpegPathCache, updateCheckCache, goalSessionsCache, changelogCache, importJob, held, shuttingDown, scrubbedUpdaters, mediaToken, IMAGE_EXT, spinnerDir, SPINNER_FILE_RE;
+var MAX_WALLPAPER_BYTES, MAX_BODY_BYTES, POLL_MS, POLL_FAST_MS, POLL_BURST_MS, HOST_DISABLE_GRACE_MS, assetsCache, pendingAssets, ASSET_CACHE_SCHEMA, ASSET_CACHE_MAX_DATA_URI, ASSET_CACHE_MAX_FILES, ffmpegPathCache, updateCheckCache, goalSessionsCache, changelogCache, importJob, held, shuttingDown, scrubbedUpdaters, mediaToken, sessionQueue, IMAGE_EXT, spinnerDir, SPINNER_FILE_RE;
 var init_server = __esm({
   "dist/core/server.js"() {
     "use strict";
@@ -128858,6 +128798,7 @@ var init_server = __esm({
     init_panelScript();
     init_version();
     init_launch();
+    init_themeSession();
     init_target();
     init_experimental();
     init_pluginGate();
@@ -128868,6 +128809,10 @@ var init_server = __esm({
     init_exec();
     init_cacheManager();
     init_sessionStore();
+    init_cdp();
+    init_codexBridge();
+    init_codexInstallation();
+    init_codexBridge();
     MAX_WALLPAPER_BYTES = 20 * 1024 * 1024;
     MAX_BODY_BYTES = MAX_WALLPAPER_BYTES + 1024 * 1024;
     POLL_MS = 1500;
@@ -128878,7 +128823,8 @@ var init_server = __esm({
       return Number.isFinite(raw) && raw >= 0 ? raw : 2 * 6e4;
     })();
     assetsCache = /* @__PURE__ */ new Map();
-    ASSET_CACHE_SCHEMA = 3;
+    pendingAssets = /* @__PURE__ */ new Map();
+    ASSET_CACHE_SCHEMA = 4;
     ASSET_CACHE_MAX_DATA_URI = 12 * 1024 * 1024;
     ASSET_CACHE_MAX_FILES = 12;
     updateCheckCache = null;
@@ -128889,6 +128835,7 @@ var init_server = __esm({
     shuttingDown = false;
     scrubbedUpdaters = /* @__PURE__ */ new Set();
     mediaToken = "";
+    sessionQueue = Promise.resolve();
     IMAGE_EXT = {
       "image/jpeg": ".jpg",
       "image/png": ".png",
@@ -128901,6 +128848,1000 @@ var init_server = __esm({
   }
 });
 
+// dist/core/overlay.js
+var overlay_exports = {};
+__export(overlay_exports, {
+  OVERLAY_LINE_RE: () => OVERLAY_LINE_RE,
+  PENDING_DEADLINE_MS: () => PENDING_DEADLINE_MS,
+  autoHealOverlay: () => autoHealOverlay,
+  buildPatchedAsar: () => buildPatchedAsar,
+  defaultPluginRoot: () => defaultPluginRoot,
+  finalizePending: () => finalizePending,
+  findAppAsar: () => findAppAsar,
+  hasOverlayLine: () => hasOverlayLine,
+  inspectAsar: () => inspectAsar,
+  installOverlay: () => installOverlay,
+  isAppRunning: () => isAppRunning,
+  overlayDir: () => overlayDir,
+  overlayInjectionLine: () => overlayInjectionLine,
+  overlayPaths: () => overlayPaths,
+  overlayStatus: () => overlayStatus,
+  readAsarFile: () => readAsarFile,
+  readAsarLayout: () => readAsarLayout,
+  readOverlayState: () => readOverlayState,
+  readPending: () => readPending,
+  removeOverlay: () => removeOverlay,
+  stripOverlayLine: () => stripOverlayLine,
+  syncRuntime: () => syncRuntime
+});
+import { createHash as createHash2 } from "node:crypto";
+import { execFileSync as execFileSync4, spawn as spawn5 } from "node:child_process";
+import fs16 from "node:fs";
+import path17 from "node:path";
+import { pathToFileURL as pathToFileURL2 } from "node:url";
+function overlayDir() {
+  if (target().id !== "zcode")
+    throw new Error("The startup overlay requires ZCode.");
+  const override = process.env.ZCODE_BEAUTIFY_OVERLAY_DIR?.trim();
+  return override ? path17.resolve(override) : path17.join(dataDir(), "overlay");
+}
+function overlayPaths() {
+  const dir = overlayDir();
+  return {
+    dir,
+    loader: path17.join(dir, "overlay-loader.cjs"),
+    cli: path17.join(dir, "beautify-cli.mjs"),
+    monitor: path17.join(dir, "overlay-monitor.cjs"),
+    state: path17.join(dir, "overlay.json"),
+    pending: path17.join(dir, "overlay-pending.json"),
+    optOut: path17.join(dir, ".plugin-overlay-optout"),
+    log: path17.join(dir, "overlay.log"),
+    lock: path17.join(dir, "overlay-install.lock"),
+    autoHealStamp: path17.join(dir, "autoheal.stamp")
+  };
+}
+function findAppAsar(app = target()) {
+  const envName = app.id === "zcode" ? "ZCODE_BEAUTIFY_ASAR" : "WORKBUDDY_BEAUTIFY_ASAR";
+  const override = process.env[envName]?.trim();
+  if (override)
+    return path17.resolve(override);
+  const exe = findExecutable(app);
+  if (!exe) {
+    const hint = process.platform === "darwin" ? `set ${app.macExeEnvVar} to ${app.appName}.app` : `set ${app.exeEnvVars[0]} (or install the client)`;
+    throw new Error(`${app.appName} executable not found; ${hint} and retry \u2014 the overlay patches <install dir>/resources/app.asar`);
+  }
+  const exeDir = path17.dirname(exe);
+  if (process.platform === "darwin" && app.id === "zcode") {
+    return path17.resolve(exeDir, "..", "Resources", "app.asar");
+  }
+  return path17.join(exeDir, "resources", "app.asar");
+}
+function defaultPluginRoot() {
+  const env = process.env.ZCODE_BEAUTIFY_PLUGIN_ROOT?.trim();
+  if (env && fs16.existsSync(path17.join(env, "runtime", "overlay-loader.cjs")))
+    return path17.resolve(env);
+  const starts = [];
+  if (process.argv[1])
+    starts.push(path17.dirname(path17.resolve(process.argv[1])));
+  starts.push(process.cwd());
+  for (const start of starts) {
+    let dir = start;
+    for (let i2 = 0; i2 < 8; i2++) {
+      if (fs16.existsSync(path17.join(dir, "runtime", "overlay-loader.cjs")))
+        return dir;
+      const parent = path17.dirname(dir);
+      if (parent === dir)
+        break;
+      dir = parent;
+    }
+  }
+  throw new Error("cannot locate the zcode-beautify plugin root (runtime/overlay-loader.cjs missing); pass --plugin-root <dir>");
+}
+function readExact(fd, length, position) {
+  const buf = Buffer.alloc(length);
+  let done = 0;
+  while (done < length) {
+    const n2 = fs16.readSync(fd, buf, done, length - done, position + done);
+    if (n2 <= 0)
+      throw new Error(`unexpected end of file at byte ${position + done}`);
+    done += n2;
+  }
+  return buf;
+}
+function writeAll(fd, buf) {
+  let done = 0;
+  while (done < buf.length)
+    done += fs16.writeSync(fd, buf, done, buf.length - done);
+}
+function nodeAt(header, filePath) {
+  let cur = { files: header.files };
+  for (const segment of filePath.split("/").filter(Boolean)) {
+    cur = cur?.files?.[segment];
+    if (!cur)
+      return void 0;
+  }
+  return cur;
+}
+function flatten(node, prefix = "") {
+  const out = [];
+  for (const [name, child] of Object.entries(node.files ?? {})) {
+    const p2 = `${prefix}/${name}`;
+    if (child && typeof child === "object" && child.files)
+      out.push(...flatten(child, p2));
+    else
+      out.push({ path: p2, node: child });
+  }
+  return out;
+}
+function readInlineFile(fd, layout, node, read2 = readExact) {
+  if (node.unpacked)
+    throw new Error("file is unpacked; not inside app.asar");
+  const size = Number(node.size);
+  const offset = Number(node.offset);
+  if (!Number.isFinite(size) || !Number.isFinite(offset) || size < 0 || offset < 0) {
+    throw new Error(`invalid asar file entry (size=${String(node.size)}, offset=${String(node.offset)})`);
+  }
+  return read2(fd, size, layout.dataStart + offset);
+}
+function readAsarLayout(fd) {
+  return parseAsarLayout(fd, readExact);
+}
+function parseAsarLayout(fd, read2) {
+  const head = read2(fd, 16, 0);
+  const prefix = head.readUInt32LE(0);
+  const headerSize = head.readUInt32LE(4);
+  const stringSize = head.readUInt32LE(8);
+  const jsonSize = head.readUInt32LE(12);
+  if (prefix !== 4)
+    throw new Error(`not an Electron asar (pickle prefix ${prefix})`);
+  if (headerSize < 8 || jsonSize === 0 || jsonSize > MAX_HEADER || stringSize < jsonSize + 4) {
+    throw new Error(`unsupported asar header (header=${headerSize}, string=${stringSize}, json=${jsonSize})`);
+  }
+  if (headerSize !== stringSize + 4) {
+    throw new Error(`unsupported asar header layout (header=${headerSize}, string=${stringSize})`);
+  }
+  let header;
+  try {
+    header = JSON.parse(read2(fd, jsonSize, 16).toString("utf8"));
+  } catch (err) {
+    throw new Error(`cannot parse app.asar header: ${err.message}`);
+  }
+  if (!header || typeof header !== "object" || !header.files)
+    throw new Error("app.asar header has no files map");
+  const packageNode = header.files["package.json"];
+  if (!packageNode || packageNode.unpacked || packageNode.link) {
+    throw new Error("app.asar root package.json is missing or unpacked");
+  }
+  let pkg;
+  try {
+    const layout = { header, dataStart: 8 + headerSize, entryPath: "", entryNode: {} };
+    pkg = JSON.parse(readInlineFile(fd, layout, packageNode, read2).toString("utf8"));
+  } catch (err) {
+    throw new Error(`cannot read app.asar package.json: ${err.message}`);
+  }
+  const main2 = typeof pkg.main === "string" ? pkg.main : "";
+  const entryPath = main2.replace(/^[.][\\/]+/, "").replace(/^[\\/]+/, "").replace(/\\/g, "/");
+  if (!entryPath || entryPath.split("/").includes(".."))
+    throw new Error(`app.asar package.json has an invalid main entry: ${main2 || "(empty)"}`);
+  const entryNode = nodeAt(header, entryPath);
+  if (!entryNode || entryNode.unpacked || entryNode.link)
+    throw new Error(`app.asar main entry ${entryPath} is missing or unpacked`);
+  if (typeof entryNode.size !== "number")
+    throw new Error(`app.asar main entry ${entryPath} has no size`);
+  return { header, dataStart: 8 + headerSize, entryPath, entryNode };
+}
+function readAsarFile(asarPath, filePath) {
+  const fd = fs16.openSync(asarPath, "r");
+  try {
+    const layout = readAsarLayout(fd);
+    const node = nodeAt(layout.header, filePath.replace(/^\/+/, "").replace(/\\/g, "/"));
+    if (!node)
+      throw new Error(`file not found in app.asar: ${filePath}`);
+    return readInlineFile(fd, layout, node);
+  } finally {
+    try {
+      fs16.closeSync(fd);
+    } catch {
+    }
+  }
+}
+function overlayInjectionLine(loaderPath) {
+  const url = pathToFileURL2(loaderPath).href;
+  return `
+;import(${JSON.stringify(url)}).then(() => null, (e) => console.error("[zcode-beautify] overlay load failed", e));`;
+}
+function stripOverlayLine(entry) {
+  return entry.toString("utf8").replace(OVERLAY_LINE_RE, "");
+}
+function hasOverlayLine(entry) {
+  OVERLAY_LINE_RE.lastIndex = 0;
+  return OVERLAY_LINE_RE.test(entry.toString("utf8"));
+}
+function inspectLoader(entry, loaderPath) {
+  const injected = hasOverlayLine(entry);
+  const loaderUrls = [...entry.matchAll(/import\("([^"]*overlay-loader\.cjs)"\)/g)].map((match) => match[1]);
+  const wanted = pathToFileURL2(path17.resolve(loaderPath)).href;
+  const current = injected && loaderUrls.length > 0 && loaderUrls.every((url) => url === wanted);
+  return { injected, loaderUrls, current };
+}
+function inspectAsar(asarPath, loaderPath = overlayPaths().loader) {
+  const result = { asar: asarPath, exists: false, injected: false, current: false, loaderUrls: [] };
+  let fd;
+  try {
+    fd = fs16.openSync(asarPath, "r");
+    result.exists = true;
+    const layout = readAsarLayout(fd);
+    result.entryPath = layout.entryPath;
+    result.fileCount = flatten(layout.header).length;
+    const entry = readInlineFile(fd, layout, layout.entryNode).toString("utf8");
+    Object.assign(result, inspectLoader(entry, loaderPath));
+  } catch (err) {
+    result.error = err.message;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        fs16.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+  return result;
+}
+function matchesOverlayRanges(fd, ranges) {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  for (const { position, length, digest } of ranges) {
+    const hash = createHash2("sha256");
+    let done = 0;
+    while (done < length) {
+      const count = fs16.readSync(fd, buffer, 0, Math.min(length - done, buffer.length), position + done);
+      if (count === 0)
+        return false;
+      hash.update(buffer.subarray(0, count));
+      done += count;
+    }
+    if (!hash.digest().equals(digest))
+      return false;
+  }
+  return true;
+}
+function overlayIsCurrent(asar, loader) {
+  const fd = fs16.openSync(asar, "r");
+  try {
+    const previous = verifiedOverlay;
+    if (previous?.asar === asar && previous.loader === loader && matchesOverlayRanges(fd, previous.ranges)) {
+      return true;
+    }
+    verifiedOverlay = void 0;
+    const ranges = [];
+    const read2 = (descriptor, length, position) => {
+      const bytes = readExact(descriptor, length, position);
+      ranges.push({ position, length, digest: createHash2("sha256").update(bytes).digest() });
+      return bytes;
+    };
+    const layout = parseAsarLayout(fd, read2);
+    const entry = readInlineFile(fd, layout, layout.entryNode, read2).toString("utf8");
+    if (!inspectLoader(entry, loader).current)
+      return false;
+    verifiedOverlay = { asar, loader, ranges };
+    return true;
+  } finally {
+    fs16.closeSync(fd);
+  }
+}
+function integrityFor(data) {
+  const blocks = [];
+  for (let i2 = 0; i2 < data.length; i2 += BLOCK) {
+    blocks.push(createHash2("sha256").update(data.subarray(i2, Math.min(i2 + BLOCK, data.length))).digest("hex"));
+  }
+  return {
+    algorithm: "SHA256",
+    hash: createHash2("sha256").update(data).digest("hex"),
+    blockSize: BLOCK,
+    blocks
+  };
+}
+function fileStamp(file) {
+  const st = fs16.statSync(file);
+  return { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, dev: st.dev };
+}
+function sameStamp(a2, b) {
+  return a2.size === b.size && a2.mtimeMs === b.mtimeMs && a2.ino === b.ino && a2.dev === b.dev;
+}
+function copyRange(src, dst, start, length, buf) {
+  let done = 0;
+  while (done < length) {
+    const want = Math.min(buf.length, length - done);
+    const n2 = fs16.readSync(src, buf, 0, want, start + done);
+    if (n2 <= 0)
+      throw new Error(`unexpected end of source asar at byte ${start + done}`);
+    let written = 0;
+    while (written < n2)
+      written += fs16.writeSync(dst, buf, written, n2 - written);
+    done += n2;
+  }
+}
+function buildPatchedAsar(srcPath, dstPath, mode, loaderPath) {
+  const before = fileStamp(srcPath);
+  const src = fs16.openSync(srcPath, "r");
+  let dst;
+  try {
+    const layout = readAsarLayout(src);
+    const oldEntry = readInlineFile(src, layout, layout.entryNode);
+    const stripped = stripOverlayLine(oldEntry);
+    const newEntry = Buffer.from(mode === "install" ? stripped + overlayInjectionLine(loaderPath) : stripped, "utf8");
+    const header = JSON.parse(JSON.stringify(layout.header));
+    const entryNode = nodeAt(header, layout.entryPath);
+    if (!entryNode)
+      throw new Error(`main entry ${layout.entryPath} vanished from the cloned header`);
+    entryNode.size = newEntry.length;
+    entryNode.integrity = integrityFor(newEntry);
+    const files = flatten(header).filter((f2) => !f2.node.unpacked && !f2.node.link).sort((a2, b) => Number(a2.node.offset ?? 0) - Number(b.node.offset ?? 0));
+    if (files.length === 0)
+      throw new Error("app.asar has no inline files");
+    let offset = 0;
+    const plan = [];
+    for (const file of files) {
+      const isEntry = file.path === `/${layout.entryPath}`;
+      const size = isEntry ? newEntry.length : Number(file.node.size);
+      const srcOffset = Number(file.node.offset ?? 0);
+      if (!Number.isFinite(size) || size < 0 || !Number.isFinite(srcOffset) || srcOffset < 0) {
+        throw new Error(`invalid asar file entry: ${file.path}`);
+      }
+      file.node.offset = String(offset);
+      plan.push({ path: file.path, node: file.node, srcOffset, size, replaced: isEntry ? newEntry : void 0 });
+      offset += size;
+    }
+    const headerJson = Buffer.from(JSON.stringify(header), "utf8");
+    const stringSize = Math.ceil((headerJson.length + 4) / ALIGN) * ALIGN;
+    const headerSize = stringSize + 4;
+    const dataStart = 8 + headerSize;
+    const totalBytes = dataStart + offset;
+    fs16.rmSync(dstPath, { force: true });
+    dst = fs16.openSync(dstPath, "w");
+    const prefix = Buffer.alloc(16);
+    prefix.writeUInt32LE(4, 0);
+    prefix.writeUInt32LE(headerSize, 4);
+    prefix.writeUInt32LE(stringSize, 8);
+    prefix.writeUInt32LE(headerJson.length, 12);
+    writeAll(dst, prefix);
+    writeAll(dst, headerJson);
+    const padding = stringSize - headerJson.length - 4;
+    if (padding > 0)
+      writeAll(dst, Buffer.alloc(padding));
+    if (fs16.fstatSync(dst).size !== dataStart)
+      throw new Error("internal error: asar header padding mismatch");
+    const chunk = Buffer.alloc(COPY_CHUNK);
+    for (const part of plan) {
+      if (part.replaced)
+        writeAll(dst, part.replaced);
+      else
+        copyRange(src, dst, layout.dataStart + part.srcOffset, part.size, chunk);
+    }
+    if (fs16.fstatSync(dst).size !== totalBytes) {
+      throw new Error(`internal error: asar length ${fs16.fstatSync(dst).size} != expected ${totalBytes}`);
+    }
+    fs16.fsyncSync(dst);
+    fs16.closeSync(dst);
+    dst = void 0;
+    const after = fileStamp(srcPath);
+    if (!sameStamp(before, after)) {
+      fs16.rmSync(dstPath, { force: true });
+      throw new Error("app.asar changed while it was being read (client update in progress?) \u2014 nothing was replaced");
+    }
+    const check = inspectAsar(dstPath, loaderPath);
+    if (!check.exists || check.error) {
+      fs16.rmSync(dstPath, { force: true });
+      throw new Error(`patched asar failed verification: ${check.error ?? "unreadable"}`);
+    }
+    if (check.entryPath !== layout.entryPath) {
+      fs16.rmSync(dstPath, { force: true });
+      throw new Error(`patched asar entry changed: ${check.entryPath} != ${layout.entryPath}`);
+    }
+    if (mode === "install" && !check.current) {
+      fs16.rmSync(dstPath, { force: true });
+      throw new Error("patched asar does not carry the expected loader line \u2014 nothing was replaced");
+    }
+    if (mode === "remove" && check.injected) {
+      fs16.rmSync(dstPath, { force: true });
+      throw new Error("patched asar still carries a loader line \u2014 nothing was replaced");
+    }
+    return {
+      entryPath: layout.entryPath,
+      files: plan.length,
+      bytes: totalBytes,
+      entryBytes: newEntry.length,
+      injected: mode === "install",
+      source: { size: before.size, mtimeMs: before.mtimeMs }
+    };
+  } finally {
+    try {
+      fs16.closeSync(src);
+    } catch {
+    }
+    if (dst !== void 0) {
+      try {
+        fs16.closeSync(dst);
+      } catch {
+      }
+      try {
+        fs16.rmSync(dstPath, { force: true });
+      } catch {
+      }
+    }
+  }
+}
+function isAppRunning(app = target()) {
+  try {
+    if (process.platform === "win32") {
+      const out2 = execFileSync4("tasklist", ["/NH", "/FI", `IMAGENAME eq ${app.exeName}`], {
+        encoding: "utf8",
+        timeout: 1e4,
+        windowsHide: true
+      });
+      return out2.toLowerCase().includes(app.exeName.toLowerCase());
+    }
+    const out = execFileSync4("pgrep", ["-x", app.exeName.replace(/\.exe$/i, "")], {
+      encoding: "utf8",
+      timeout: 1e4
+    });
+    return out.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+function readOverlayState() {
+  try {
+    const parsed = JSON.parse(fs16.readFileSync(overlayPaths().state, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function writeOverlayState(patch) {
+  const paths = overlayPaths();
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  const previous = readOverlayState();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const next = {
+    schema: 1,
+    version: VERSION,
+    ...previous,
+    ...patch,
+    installedAt: previous?.installedAt ?? (patch.installed ? now : void 0),
+    updatedAt: now
+  };
+  const tmp = paths.state + ".tmp";
+  fs16.writeFileSync(tmp, JSON.stringify(next, null, 2));
+  fs16.renameSync(tmp, paths.state);
+  return next;
+}
+function readPending() {
+  try {
+    const parsed = JSON.parse(fs16.readFileSync(overlayPaths().pending, "utf8"));
+    return parsed && typeof parsed === "object" && parsed.tmp ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function writePending(info) {
+  const paths = overlayPaths();
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  const tmp = paths.pending + ".tmp";
+  fs16.writeFileSync(tmp, JSON.stringify(info, null, 2));
+  fs16.renameSync(tmp, paths.pending);
+}
+function cancelPending() {
+  const paths = overlayPaths();
+  const pending = readPending();
+  if (pending) {
+    try {
+      fs16.rmSync(pending.tmp, { force: true });
+    } catch {
+    }
+  }
+  try {
+    fs16.rmSync(paths.pending, { force: true });
+  } catch {
+  }
+}
+function copyAtomic(src, dst) {
+  const tmp = `${dst}.tmp-${process.pid}`;
+  fs16.copyFileSync(src, tmp);
+  try {
+    fs16.renameSync(tmp, dst);
+  } catch (err) {
+    try {
+      fs16.rmSync(tmp, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+function syncRuntime(pluginRoot = defaultPluginRoot()) {
+  const paths = overlayPaths();
+  const sources = [
+    { src: path17.join(pluginRoot, "runtime", "overlay-loader.cjs"), dst: paths.loader, label: "overlay-loader.cjs" },
+    { src: path17.join(pluginRoot, "runtime", "overlay-monitor.cjs"), dst: paths.monitor, label: "overlay-monitor.cjs" },
+    { src: path17.join(pluginRoot, "dist", "cli.js"), dst: paths.cli, label: "dist/cli.js" }
+  ];
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  const copied = [];
+  for (const file of sources) {
+    if (!fs16.existsSync(file.src)) {
+      throw new Error(`overlay runtime file missing: ${file.src} \u2014 the plugin package is incomplete (run \`npm run bundle\` before installing)`);
+    }
+    copyAtomic(file.src, file.dst);
+    copied.push(file.label);
+  }
+  return { dir: paths.dir, loader: paths.loader, cli: paths.cli, monitor: paths.monitor, copied };
+}
+function sleep2(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+    }
+  }
+}
+function withLock(fn) {
+  const paths = overlayPaths();
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  let fd = null;
+  const deadline = Date.now() + 2500;
+  for (; ; ) {
+    try {
+      fd = fs16.openSync(paths.lock, "wx");
+      break;
+    } catch {
+      try {
+        const age = Date.now() - fs16.statSync(paths.lock).mtimeMs;
+        if (age > LOCK_STALE_MS) {
+          fs16.rmSync(paths.lock, { force: true });
+          continue;
+        }
+      } catch {
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`another overlay install is already running (lock: ${paths.lock})`);
+      }
+      sleep2(100);
+    }
+  }
+  try {
+    fs16.writeFileSync(fd, String(process.pid));
+    return fn();
+  } finally {
+    try {
+      fs16.closeSync(fd);
+    } catch {
+    }
+    try {
+      fs16.rmSync(paths.lock, { force: true });
+    } catch {
+    }
+  }
+}
+function spawnMonitor() {
+  const paths = overlayPaths();
+  if (!fs16.existsSync(paths.monitor))
+    return false;
+  try {
+    const nodeExe = process.env.ZCODE_BEAUTIFY_NODE?.trim() || process.execPath;
+    const child = spawn5(nodeExe, [paths.monitor], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      cwd: paths.dir,
+      env: { ...process.env }
+    });
+    child.on("error", () => {
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+function applyBuiltAsar(asar, tmp, mode, entryPath, source) {
+  try {
+    fs16.renameSync(tmp, asar);
+    return { applied: true };
+  } catch (err) {
+    const message = err.message;
+    if (!isAppRunning())
+      return { applied: false, error: message };
+    const pending = {
+      schema: 1,
+      mode,
+      asar,
+      tmp,
+      source,
+      entryPath,
+      createdAt: Date.now(),
+      version: VERSION
+    };
+    writePending(pending);
+    const monitor = spawnMonitor();
+    return { applied: false, pending, error: monitor ? void 0 : "could not start the background swap monitor; after quitting the client run `overlay finalize`" };
+  }
+}
+function installOverlay(options = {}) {
+  if (target().id !== "zcode") {
+    return {
+      ok: false,
+      asar: options.asarPath ?? "",
+      alreadyInjected: false,
+      applied: false,
+      pending: false,
+      injected: false,
+      error: "the startup overlay is currently implemented for ZCode only"
+    };
+  }
+  const paths = overlayPaths();
+  if (options.dryRun) {
+    let asar;
+    try {
+      asar = options.asarPath ? path17.resolve(options.asarPath) : findAppAsar();
+    } catch (err) {
+      return { ok: false, asar: options.asarPath ?? "", alreadyInjected: false, applied: false, pending: false, injected: false, error: err.message };
+    }
+    const inspection = inspectAsar(asar, paths.loader);
+    if (!inspection.exists || inspection.error) {
+      return {
+        ok: false,
+        asar,
+        alreadyInjected: false,
+        applied: false,
+        pending: false,
+        injected: false,
+        error: `cannot read ${asar}: ${inspection.error ?? "file missing"}`
+      };
+    }
+    return {
+      ok: true,
+      asar,
+      entryPath: inspection.entryPath,
+      alreadyInjected: inspection.current,
+      applied: false,
+      pending: false,
+      injected: inspection.injected
+    };
+  }
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  return withLock(() => {
+    let asar;
+    try {
+      asar = options.asarPath ? path17.resolve(options.asarPath) : findAppAsar();
+    } catch (err) {
+      return { ok: false, asar: options.asarPath ?? "", alreadyInjected: false, applied: false, pending: false, injected: false, error: err.message };
+    }
+    const inspection = inspectAsar(asar, paths.loader);
+    if (!inspection.exists || inspection.error) {
+      return {
+        ok: false,
+        asar,
+        alreadyInjected: false,
+        applied: false,
+        pending: false,
+        injected: false,
+        error: `cannot read ${asar}: ${inspection.error ?? "file missing"}`
+      };
+    }
+    const runtime = syncRuntime(options.pluginRoot);
+    try {
+      fs16.rmSync(paths.optOut, { force: true });
+    } catch {
+    }
+    if (inspection.current) {
+      writeOverlayState({
+        installed: true,
+        asarPath: asar,
+        pluginRoot: options.pluginRoot ?? readOverlayState()?.pluginRoot,
+        loaderPath: paths.loader,
+        lastResult: "already-injected"
+      });
+      return {
+        ok: true,
+        asar,
+        entryPath: inspection.entryPath,
+        runtimeDir: runtime.dir,
+        alreadyInjected: true,
+        applied: false,
+        pending: false,
+        injected: true
+      };
+    }
+    cancelPending();
+    const tmp = asar + TMP_SUFFIX;
+    let stats;
+    try {
+      stats = buildPatchedAsar(asar, tmp, "install", paths.loader);
+    } catch (err) {
+      return {
+        ok: false,
+        asar,
+        entryPath: inspection.entryPath,
+        runtimeDir: runtime?.dir,
+        alreadyInjected: false,
+        applied: false,
+        pending: false,
+        injected: false,
+        error: err.message
+      };
+    }
+    const swap = applyBuiltAsar(asar, tmp, "install", stats.entryPath, stats.source);
+    if (!swap.applied && !swap.pending) {
+      return {
+        ok: false,
+        asar,
+        entryPath: stats.entryPath,
+        runtimeDir: runtime?.dir,
+        alreadyInjected: false,
+        applied: false,
+        pending: false,
+        injected: false,
+        error: `cannot replace app.asar: ${swap.error ?? "unknown error"}`,
+        stats
+      };
+    }
+    writeOverlayState({
+      installed: true,
+      asarPath: asar,
+      pluginRoot: options.pluginRoot ?? readOverlayState()?.pluginRoot,
+      loaderPath: paths.loader,
+      lastResult: swap.applied ? "applied" : "pending"
+    });
+    return {
+      ok: true,
+      asar,
+      entryPath: stats.entryPath,
+      runtimeDir: runtime.dir,
+      alreadyInjected: false,
+      applied: swap.applied,
+      pending: Boolean(swap.pending),
+      injected: swap.applied,
+      stats,
+      warning: swap.pending && swap.error ? swap.error : void 0
+    };
+  });
+}
+function removeOverlay(options = {}) {
+  const paths = overlayPaths();
+  if (options.dryRun) {
+    let asar;
+    try {
+      asar = options.asarPath ? path17.resolve(options.asarPath) : findAppAsar();
+    } catch (err) {
+      return { ok: false, asar: options.asarPath ?? "", injected: false, applied: false, pending: false, alreadyClean: true, optOut: fs16.existsSync(paths.optOut), error: err.message };
+    }
+    const inspection = inspectAsar(asar, paths.loader);
+    return {
+      ok: true,
+      asar,
+      entryPath: inspection.entryPath,
+      injected: inspection.injected,
+      applied: false,
+      pending: false,
+      alreadyClean: !inspection.injected,
+      optOut: fs16.existsSync(paths.optOut),
+      error: inspection.error
+    };
+  }
+  fs16.mkdirSync(paths.dir, { recursive: true });
+  fs16.writeFileSync(paths.optOut, `zcode-beautify overlay uninstalled ${(/* @__PURE__ */ new Date()).toISOString()}
+`);
+  return withLock(() => {
+    let asar;
+    try {
+      asar = options.asarPath ? path17.resolve(options.asarPath) : findAppAsar();
+    } catch (err) {
+      return { ok: false, asar: options.asarPath ?? "", injected: false, applied: false, pending: false, alreadyClean: true, optOut: true, error: err.message };
+    }
+    cancelPending();
+    const inspection = inspectAsar(asar, paths.loader);
+    if (!inspection.exists || inspection.error) {
+      writeOverlayState({ installed: false, asarPath: asar, removedAt: (/* @__PURE__ */ new Date()).toISOString(), lastResult: "asar-unreadable" });
+      return {
+        ok: true,
+        asar,
+        injected: false,
+        applied: false,
+        pending: false,
+        alreadyClean: true,
+        optOut: true,
+        error: inspection.error
+      };
+    }
+    if (!inspection.injected) {
+      writeOverlayState({ installed: false, asarPath: asar, removedAt: (/* @__PURE__ */ new Date()).toISOString(), lastResult: "already-clean" });
+      return { ok: true, asar, entryPath: inspection.entryPath, injected: false, applied: false, pending: false, alreadyClean: true, optOut: true };
+    }
+    const tmp = asar + TMP_SUFFIX;
+    let stats;
+    try {
+      stats = buildPatchedAsar(asar, tmp, "remove", paths.loader);
+    } catch (err) {
+      return {
+        ok: false,
+        asar,
+        entryPath: inspection.entryPath,
+        injected: true,
+        applied: false,
+        pending: false,
+        alreadyClean: false,
+        optOut: true,
+        error: err.message
+      };
+    }
+    const swap = applyBuiltAsar(asar, tmp, "remove", stats.entryPath, stats.source);
+    if (!swap.applied && !swap.pending) {
+      writeOverlayState({ installed: true, asarPath: asar, lastResult: "remove-failed" });
+      return {
+        ok: false,
+        asar,
+        entryPath: stats.entryPath,
+        injected: true,
+        applied: false,
+        pending: false,
+        alreadyClean: false,
+        optOut: true,
+        error: `cannot replace app.asar: ${swap.error ?? "unknown error"}`
+      };
+    }
+    writeOverlayState({
+      installed: Boolean(swap.pending),
+      asarPath: asar,
+      removedAt: swap.applied ? (/* @__PURE__ */ new Date()).toISOString() : void 0,
+      lastResult: swap.applied ? "removed" : "remove-pending"
+    });
+    return {
+      ok: true,
+      asar,
+      entryPath: stats.entryPath,
+      injected: !swap.applied,
+      applied: swap.applied,
+      pending: Boolean(swap.pending),
+      alreadyClean: false,
+      optOut: true,
+      warning: swap.pending && swap.error ? swap.error : void 0
+    };
+  });
+}
+function finalizePending() {
+  const pending = readPending();
+  if (!pending)
+    return { ok: true, applied: false };
+  const paths = overlayPaths();
+  return withLock(() => {
+    const current = readPending();
+    if (!current)
+      return { ok: true, applied: false };
+    if (!fs16.existsSync(current.tmp)) {
+      fs16.rmSync(paths.pending, { force: true });
+      return { ok: false, applied: false, error: "pending package is missing" };
+    }
+    if (isAppRunning())
+      return { ok: true, applied: false, pending: current };
+    try {
+      const st = fs16.statSync(current.asar);
+      if (st.size !== current.source.size || Math.abs(st.mtimeMs - current.source.mtimeMs) > 1) {
+        fs16.rmSync(current.tmp, { force: true });
+        fs16.rmSync(paths.pending, { force: true });
+        return { ok: false, applied: false, error: "app.asar changed after the package was staged; discarded the stale pending package" };
+      }
+      fs16.renameSync(current.tmp, current.asar);
+      fs16.rmSync(paths.pending, { force: true });
+      writeOverlayState({
+        installed: current.mode === "install",
+        asarPath: current.asar,
+        lastResult: current.mode === "install" ? "applied" : "removed",
+        removedAt: current.mode === "remove" ? (/* @__PURE__ */ new Date()).toISOString() : void 0
+      });
+      return { ok: true, applied: true };
+    } catch (err) {
+      return { ok: false, applied: false, pending: current, error: err.message };
+    }
+  });
+}
+function overlayStatus(options = {}) {
+  const paths = overlayPaths();
+  let asar = "";
+  let inspection;
+  let asarError;
+  try {
+    asar = options.asarPath ? path17.resolve(options.asarPath) : findAppAsar();
+    inspection = inspectAsar(asar, paths.loader);
+    asarError = inspection.error;
+  } catch (err) {
+    asarError = err.message;
+  }
+  return {
+    app: target().appName,
+    version: VERSION,
+    asar,
+    asarExists: Boolean(inspection?.exists),
+    entryPath: inspection?.entryPath,
+    injected: Boolean(inspection?.injected),
+    current: Boolean(inspection?.current),
+    loaderUrls: inspection?.loaderUrls ?? [],
+    optOut: fs16.existsSync(paths.optOut),
+    experimentalEnabled: experimentalEnabled(loadConfig()),
+    runtimeDir: paths.dir,
+    runtimeFiles: {
+      loader: fs16.existsSync(paths.loader),
+      cli: fs16.existsSync(paths.cli),
+      monitor: fs16.existsSync(paths.monitor)
+    },
+    state: readOverlayState(),
+    pending: readPending(),
+    error: asarError
+  };
+}
+function autoHealOverlay() {
+  if (target().id !== "zcode")
+    return;
+  try {
+    const state = readOverlayState();
+    if (!state?.installed)
+      return;
+    const paths = overlayPaths();
+    if (fs16.existsSync(paths.optOut))
+      return;
+    if (!experimentalEnabled(loadConfig()))
+      return;
+    const pending = readPending();
+    if (pending)
+      return;
+    const asar = state.asarPath && fs16.existsSync(state.asarPath) ? state.asarPath : findAppAsar();
+    if (overlayIsCurrent(asar, paths.loader))
+      return;
+    const st = fs16.statSync(asar);
+    const key = `${VERSION} ${st.size} ${Math.round(st.mtimeMs)}`;
+    try {
+      const previous = fs16.readFileSync(paths.autoHealStamp, "utf8").trim();
+      const age = Date.now() - fs16.statSync(paths.autoHealStamp).mtimeMs;
+      if (previous === key && age < 10 * 6e4)
+        return;
+    } catch {
+    }
+    fs16.mkdirSync(paths.dir, { recursive: true });
+    fs16.writeFileSync(paths.autoHealStamp, key);
+    const root = defaultPluginRoot();
+    const cli = path17.join(root, "dist", "cli.js");
+    if (!fs16.existsSync(cli))
+      return;
+    const child = spawn5(process.execPath, [cli, "overlay", "install", "--auto", "--no-enable", "--quiet"], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env }
+    });
+    child.on("error", () => {
+    });
+    child.unref();
+  } catch {
+  }
+}
+var ALIGN, BLOCK, MAX_HEADER, COPY_CHUNK, TMP_SUFFIX, LOCK_STALE_MS, PENDING_MAX_AGE_MS, OVERLAY_LINE_RE, verifiedOverlay, PENDING_DEADLINE_MS;
+var init_overlay = __esm({
+  "dist/core/overlay.js"() {
+    "use strict";
+    init_launch();
+    init_target();
+    init_version();
+    ALIGN = 4;
+    BLOCK = 4 * 1024 * 1024;
+    MAX_HEADER = 64 * 1024 * 1024;
+    COPY_CHUNK = 4 * 1024 * 1024;
+    TMP_SUFFIX = ".beautify.tmp";
+    LOCK_STALE_MS = 10 * 6e4;
+    PENDING_MAX_AGE_MS = 24 * 60 * 6e4;
+    OVERLAY_LINE_RE = /\n?;import\("[^"]*overlay-loader\.cjs"\)\.then\(\(\) => null, \(e\) => console\.error\("\[zcode-beautify\] overlay load failed", e\)\);?/g;
+    PENDING_DEADLINE_MS = PENDING_MAX_AGE_MS;
+  }
+});
+
 // dist/cli.js
 init_inject();
 init_launch();
@@ -128908,16 +129849,18 @@ init_session();
 init_prism();
 init_target();
 import fs17 from "node:fs";
-import path17 from "node:path";
-var USAGE = `zcode-beautify <command> [options]
+import path18 from "node:path";
+function usage() {
+  const app = target();
+  return `${serviceName()} <command> [options]
 
 Global:
-  --target <id>                  zcode (default) | workbuddy | auto
-                                 Which desktop client to beautify. Falls back to
-                                 the BEAUTIFY_TARGET env var, then auto-detect.
+  --target <id>                  ${builtHost ?? "zcode | workbuddy | codex | auto"}
 
 Commands:
-  enable                         Opt in to the experimental CDP injection
+${app.id === "codex" ? `  doctor [--port N] [--api-port M] Check the installed service, desktop connection and panel (read-only)
+  enable                         Opt in and start the service with unauthenticated loopback CDP.
+  disable                        Clear the theme and stop the service.` : `  enable                         Opt in to the experimental CDP injection
                                  (off by default): records consent, adds
                                  --remote-debugging-port to the app's launch
                                  entries and starts the local service. The CDP
@@ -128926,7 +129869,8 @@ Commands:
                                  theme (incl. the renderer's cached copy),
                                  stops the service, and strips the flag from
                                  the launch entries again (--keep-launchers
-                                 leaves the flag in place).
+                                 leaves the flag in place).`}
+  start                          Launch or attach and start the settings panel
   launch [--port N]              Start the client with --remote-debugging-port=N
   apply <image> [options]        Set wallpaper and adapt colors
     --blur <px>                  Blur the wallpaper (default 0)
@@ -128942,7 +129886,7 @@ Commands:
     --prism-motion <name>        off | subtle | standard | ultra
     --prism-preset <name>        ultra | focus | eco (scene preset; only its
                                  own fields change, explicit flags win)
-    --port <N>                   CDP port (default 9222)
+    --port <N>                   CDP port (default ${app.cdpPort})
     --render-engine <mode>       native | auto | webgl2 (default native)
     --render-preset <name>       quality | balanced | eco | custom
     --render-scale <n>           1 | 0.75 | 0.5 (WebGL2 work precision)
@@ -128963,13 +129907,13 @@ Commands:
   status [--port N]              Show CDP reachability and renderer targets
   watch [--port N]               Watch mode: re-inject whenever the app (re)starts
   serve [--port N] [--api-port M] [--detach]
-                                 Watch mode + settings panel + local API (default API port 9223)
+                                 Watch mode + settings panel + local API (default API port ${app.apiPort})
                                  --detach runs it in the background, outliving this shell
-  repair-launchers [--port N] [--dry-run] [--remove]
+${app.id === "codex" ? "  Codex leaves client files and shortcuts unchanged." : `  repair-launchers [--port N] [--dry-run] [--remove]
                                  Add --remote-debugging-port to the app's launch
                                  entries (shortcuts, deep-link handler) missing it;
                                  --remove strips the flag from every entry instead
-  overlay install|remove|status|finalize
+${app.id === "zcode" ? `  overlay install|remove|status|finalize
                                  Startup overlay: patch app.asar so the loader
                                  opens the CDP port and starts serve at every app
                                  start, independent of plugin-manager settings
@@ -128982,10 +129926,28 @@ Commands:
     --no-enable                  Do not touch the experimental gate (auto-heal)
     --keep-experimental          remove only strips the overlay, leaves the gate
     --dry-run                    Report what would change; write nothing
-    --json                       Machine-readable status/result
+    --json                       Machine-readable status/result` : ""}`}
 `;
+}
 async function main() {
-  const [cmd, ...rest] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  let requested;
+  for (let index = 0; index < args.length; ) {
+    const arg = args[index];
+    if (arg !== "--target" && !arg.startsWith("--target=")) {
+      index++;
+      continue;
+    }
+    const value = arg === "--target" ? args[index + 1] : arg.slice("--target=".length);
+    if (requested !== void 0 || !isTargetId(value) && value !== "auto" || builtHost && value !== builtHost && value !== "auto") {
+      console.error(`Invalid --target "${value}" (expected ${builtHost ?? "zcode | workbuddy | codex | auto"})`);
+      process.exitCode = 1;
+      return;
+    }
+    requested = value;
+    args.splice(index, arg === "--target" ? 2 : 1);
+  }
+  const [cmd, ...rest] = args;
   const flag = (name) => {
     const i2 = rest.indexOf(name);
     return i2 >= 0 && i2 + 1 < rest.length ? rest[i2 + 1] : void 0;
@@ -129051,18 +130013,30 @@ async function main() {
       patch.debug = 1;
     return Object.keys(patch).length ? patch : void 0;
   };
-  const requested = flag("--target");
-  if (requested && !["zcode", "workbuddy", "auto"].includes(requested)) {
-    console.error(`unknown --target "${requested}" (expected zcode | workbuddy | auto)`);
+  const app = setTarget(requested);
+  if (cmd === "doctor") {
+    try {
+      if (app.id !== "codex")
+        throw new Error("doctor is only available for Codex Desktop.");
+      const config = readStoredConfig(configFile());
+      const { diagnoseCodex: diagnoseCodex2 } = await Promise.resolve().then(() => (init_codexInstallation(), codexInstallation_exports));
+      process.exitCode = await diagnoseCodex2(Number(flag("--port") ?? config.port ?? app.cdpPort), Number(flag("--api-port") ?? config.apiPort ?? app.apiPort));
+    } catch (error) {
+      console.error(error instanceof SyntaxError ? "\u914D\u7F6E\u6587\u4EF6\u683C\u5F0F\u9519\u8BEF\uFF0C\u672A\u4FEE\u6539\u539F\u6587\u4EF6\u3002" : error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (cmd === "overlay" && app.id !== "zcode" || cmd === "repair-launchers" && app.id === "codex") {
+    console.error(`${cmd} is unavailable for ${app.appName}. Use ${serviceName()} launch.`);
     process.exitCode = 1;
     return;
   }
-  const app = setTarget(requested);
   const port = Number(flag("--port") ?? loadConfig().port ?? app.cdpPort);
   ensureExperimentalGate();
   const gateNotice = () => {
     if (!experimentalEnabled()) {
-      console.log("note: experimental CDP injection is disabled \u2014 this works right now, but the service will not auto-start and launch entries are not kept repaired. `zcode-beautify enable` opts in; see the README security notes.");
+      console.log("note: experimental CDP injection is disabled \u2014 this works right now, but the service will not auto-start and launch entries are not kept repaired. `" + serviceName() + " enable` opts in; see the README security notes.");
     }
   };
   try {
@@ -129085,6 +130059,10 @@ async function main() {
         }
         spawnServeDetached2(r2.apiPort, process.argv[1]);
         console.log(`Experimental CDP injection enabled (consent recorded). CDP port ${r2.port} (127.0.0.1, unauthenticated).`);
+        if (app.id === "codex") {
+          console.log("\u8BF7\u4FDD\u5B58\u5DE5\u4F5C\u5E76\u5B8C\u5168\u9000\u51FA Codex\uFF0C\u518D\u4ECE\u300CCodex \u7F8E\u5316\u7248\u300D\u6216 node dist/cli.js start \u542F\u52A8\u3002");
+          break;
+        }
         console.log(`If ${app.appName} is running without the debug port, fully quit it (including any tray icon) and start it again from a shortcut.`);
         console.log("`zcode-beautify disable` rolls everything back, including the flag in the launch entries.");
         break;
@@ -129109,7 +130087,12 @@ async function main() {
         console.log("Experimental mode disabled. Fully quit and restart the client to finish on the stock look.");
         break;
       }
+      case "start":
       case "launch": {
+        const codex = cmd === "start" && app.id === "codex" ? await Promise.resolve().then(() => (init_codexInstallation(), codexInstallation_exports)) : void 0;
+        const apiPort = Number(flag("--api-port") ?? loadConfig().apiPort ?? app.apiPort);
+        if (codex)
+          await codex.codexService(port, apiPort);
         const r2 = await launchApp(port, app);
         const { repairLaunchers: repairLaunchers2 } = await Promise.resolve().then(() => (init_launchers(), launchers_exports));
         const report = await repairLaunchers2({ port });
@@ -129128,11 +130111,30 @@ async function main() {
         if (r2.started) {
           console.log(`${app.appName} started with CDP on port ${port}.`);
         } else if (r2.reason === "running-without-cdp") {
-          console.error(`A ${app.appName} instance is already running without the debug port, so the single-instance lock would immediately close the new process's CDP port.
-Quit ${app.appName} completely (including any tray icon), then run \`zcode-beautify launch\` again.`);
+          console.error(app.id === "codex" ? `Codex \u6B63\u5728\u666E\u901A\u6A21\u5F0F\u8FD0\u884C\uFF0C\u8C03\u8BD5\u7AEF\u53E3 ${port} \u672A\u5F00\u542F\u3002\u8BF7\u4FDD\u5B58\u5DE5\u4F5C\u5E76\u5B8C\u5168\u9000\u51FA\uFF08\u542B\u6258\u76D8\uFF09\uFF0C\u518D\u4ECE\u300CCodex \u7F8E\u5316\u7248\u300D\u542F\u52A8\u3002` : `A ${app.appName} instance is already running without the debug port, so the single-instance lock would immediately close the new process's CDP port.
+Quit ${app.appName} completely (including any tray icon), then run \`${serviceName()} launch\` again.`);
           process.exitCode = 1;
         } else {
           console.log(`${app.appName} already reachable on port ${port}.`);
+        }
+        if (cmd === "start" && r2.reason !== "running-without-cdp") {
+          if (codex) {
+            if (await codex.codexService(port, apiPort) === void 0)
+              await startServeDetached(port, apiPort);
+            if (!process.exitCode)
+              await codex.waitForCodexPanel(port, apiPort);
+            break;
+          }
+          const { existingServePid: existingServePid2 } = await Promise.resolve().then(() => (init_server(), server_exports));
+          if (await existingServePid2(apiPort) === void 0)
+            await startServeDetached(port, apiPort);
+          else {
+            const health = await fetch("http://127.0.0.1:" + apiPort + "/api/health", { signal: AbortSignal.timeout(2e3) });
+            const info = await health.json();
+            if (info.cdpPort !== port)
+              throw new Error("Service is attached to another CDP port.");
+            console.log("Beautify service already running.");
+          }
         }
         break;
       }
@@ -129140,7 +130142,7 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
         gateNotice();
         const image2 = rest.find((a2) => !a2.startsWith("--"));
         if (!image2) {
-          console.error(USAGE);
+          console.error(usage());
           process.exitCode = 1;
           return;
         }
@@ -129162,7 +130164,7 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
         gateNotice();
         const scenePath = rest.find((a2) => !a2.startsWith("--"));
         if (!scenePath) {
-          console.error(USAGE);
+          console.error(usage());
           process.exitCode = 1;
           return;
         }
@@ -129181,7 +130183,7 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
         });
         console.log(`Scene ${scene.fromCache ? "loaded from cache" : "imported"} (${scene.hash.slice(0, 8)}) and applied to ${windows} window(s).`);
         if (!served) {
-          console.log("Motion requires the serve media endpoint: run `zcode-beautify serve --detach`, then `zcode-beautify colors`.");
+          console.log("Motion requires the serve media endpoint: run `" + serviceName() + " serve --detach`, then `" + serviceName() + " colors`.");
         }
         break;
       }
@@ -129202,13 +130204,15 @@ Quit ${app.appName} completely (including any tray icon), then run \`zcode-beaut
           const { listTargets: listTargets2, pickRendererTargets: pickRendererTargets2 } = await Promise.resolve().then(() => (init_cdp(), cdp_exports));
           const targets = pickRendererTargets2(await listTargets2(port));
           console.log(`CDP reachable on port ${port}; ${targets.length} renderer target(s):`);
+          if (app.id === "codex" && !targets.length)
+            process.exitCode = 1;
           for (const t2 of targets)
             console.log(`  - [${t2.id}] ${t2.title} ${t2.url}`);
         } catch (err) {
           console.log(`CDP not reachable on port ${port}: ${err.message}`);
           console.log(`If ${app.appName} is running, it was probably started from an entry that lacks the debug flag.
-Run \`zcode-beautify repair-launchers\` (add --dry-run to preview) to fix every entry,
-then quit ${app.appName} completely and start it from one of the fixed shortcuts.`);
+` + (app.id === "codex" ? "Quit the desktop app completely, then use Start-Codex-Beautify.cmd or node dist/cli.js start." : `Run \`zcode-beautify repair-launchers\` (add --dry-run to preview) to fix every entry,
+then quit ${app.appName} completely and start it from one of the fixed shortcuts.`));
           process.exitCode = 1;
         }
         break;
@@ -129373,7 +130377,7 @@ Fully quit ${app.appName}; the strip is applied automatically after it exits.`);
           break;
         }
         console.error(`unknown overlay subcommand "${sub}" (expected install | remove | status | finalize)`);
-        console.log(USAGE);
+        console.log(usage());
         process.exitCode = 1;
         break;
       }
@@ -129383,7 +130387,7 @@ Fully quit ${app.appName}; the strip is applied automatically after it exits.`);
       }
       case "serve": {
         gateNotice();
-        const apiPort = Number(flag("--api-port") ?? app.apiPort);
+        const apiPort = Number(flag("--api-port") ?? loadConfig().apiPort ?? app.apiPort);
         if (has("--detach")) {
           await startServeDetached(port, apiPort);
           break;
@@ -129395,10 +130399,10 @@ Fully quit ${app.appName}; the strip is applied automatically after it exits.`);
       case "help":
       case "--help":
       case "-h":
-        console.log(USAGE);
+        console.log(usage());
         break;
       default:
-        console.log(USAGE);
+        console.log(usage());
         if (cmd !== void 0)
           process.exitCode = 1;
     }
@@ -129408,18 +130412,19 @@ Fully quit ${app.appName}; the strip is applied automatically after it exits.`);
   }
 }
 async function startServeDetached(cdpPort, apiPort) {
-  const { spawn: spawn6 } = await import("node:child_process");
   const { existingServePid: existingServePid2 } = await Promise.resolve().then(() => (init_server(), server_exports));
   const already = await existingServePid2(apiPort);
   if (already !== void 0) {
     throw new Error(`a beautify service is already running on http://127.0.0.1:${apiPort} (pid ${already}) \u2014 open its panel, or stop that process first`);
   }
   fs17.mkdirSync(dataDir(), { recursive: true });
-  const logFile = path17.join(dataDir(), "serve.log");
+  const logFile = path18.join(dataDir(), "serve.log");
   const out = fs17.openSync(logFile, "a");
-  const child = spawn6(process.execPath, [process.argv[1], "serve", "--port", String(cdpPort), "--api-port", String(apiPort)], { detached: true, stdio: ["ignore", out, out], windowsHide: true });
-  child.unref();
-  fs17.closeSync(out);
+  try {
+    await spawnDetached("beautify service", process.execPath, [process.argv[1], "serve", "--target", target().id, "--port", String(cdpPort), "--api-port", String(apiPort)], { stdio: ["ignore", out, out] });
+  } finally {
+    fs17.closeSync(out);
+  }
   for (let i2 = 0; i2 < 20; i2++) {
     await new Promise((r2) => setTimeout(r2, 500));
     try {
@@ -129427,7 +130432,7 @@ async function startServeDetached(cdpPort, apiPort) {
         signal: AbortSignal.timeout(1e3)
       });
       const body = await res.json();
-      if (body?.service === "zcode-beautify") {
+      if (body?.service === serviceName() && (body.target ?? "zcode") === target().id) {
         console.log(`Beautify service running on http://127.0.0.1:${apiPort} (pid ${body.pid}).`);
         console.log(`Log: ${logFile}`);
         return;

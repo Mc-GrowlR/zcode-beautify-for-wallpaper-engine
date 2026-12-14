@@ -1,0 +1,9 @@
+{
+  "name": "@beautify/workbuddy",
+  "private": true,
+  "scripts": {
+    "build": "node ../../scripts/host.mjs build workbuddy",
+    "package": "node ../../scripts/host.mjs package workbuddy",
+    "deploy": "node ../../scripts/host.mjs install workbuddy"
+  }
+}

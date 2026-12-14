@@ -30,6 +30,7 @@ Thumbs.db
 coverage/
 screenshots/
 packages/
+/release/
 
 # test run artifacts (screenshots, recorded clips) — verify scripts & fixtures stay
 test/out/
