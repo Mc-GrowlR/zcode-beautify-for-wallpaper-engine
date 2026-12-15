@@ -822,7 +822,7 @@ export function buildPanelScript(
     '      <div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-card">' +
     '      <h3 class="zb-sub-title zb-card-heading">壁纸画面</h3>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">背景模糊</label><span class="zb-set-sub">柔化壁纸细节</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">背景模糊</label><span class="zb-set-sub">原生播放视频时不模糊</span></div>' +
     '        <input type="range" id="zb-blur" min="0" max="30" step="1" value="0"><span class="zb-val"><span id="zb-blur-val">0</span>px</span></div>' +
     '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-dim" class="zb-set-name">背景压暗</label><span class="zb-set-sub">数值越高，壁纸越暗</span></div>' +
     '        <input type="range" id="zb-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-dim-val">0</span>%</span></div>' +
@@ -1640,8 +1640,9 @@ export function buildPanelScript(
         } catch (e) {}
       }
     } else {
-      w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
-      w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
+      var blurImage = b > 0 && !w.querySelector('video:not([data-zb-retired])');
+      w.style.filter = blurImage ? 'blur(' + b + 'px)' : 'none';
+      w.style.transform = blurImage ? 'scale(1.04)' : 'none';
     }
     document.documentElement.style.setProperty('--zcode-beautify-dim', String(d / 100));
     // 侧边栏压暗: the scrim rule only exists server-side once the value > 0,

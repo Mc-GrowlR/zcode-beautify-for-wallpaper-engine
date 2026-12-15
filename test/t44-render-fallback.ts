@@ -63,7 +63,7 @@ function scenario(opts: FakeDomOptions) {
   check("no-rvfc: engine falls back", s.state()?.failure === "no-rvfc", JSON.stringify(s.state()));
   check("no-rvfc: canvas released", !s.canvas());
   check("no-rvfc: native video keeps playing", s.video().__paused === false && s.video().getAttribute("src") === SRC);
-  check("no-rvfc: layer CSS blur restored (no gl class)", !s.doc.getElementById("zcode-beautify-wallpaper")!.classList.contains("zcode-beautify-gl-on"));
+  check("no-rvfc: native layer restored (no gl class)", !s.doc.getElementById("zcode-beautify-wallpaper")!.classList.contains("zcode-beautify-gl-on"));
   // Failure lock: three more pushes must not retry.
   for (let i = 0; i < 3; i++) s.w.eval(boot({ css: `${CSS}/*${i}*/` }));
   check("no-rvfc: failure lock survives re-injection", !s.canvas() && s.state()?.failure === "no-rvfc");

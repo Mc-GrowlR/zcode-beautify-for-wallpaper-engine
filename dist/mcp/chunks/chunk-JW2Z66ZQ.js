@@ -72,7 +72,7 @@ async function teardownLive() {
   } catch {
   }
   try {
-    const { resetZCode } = await import("./inject-ROK7DIIW.js");
+    const { resetZCode } = await import("./inject-NSQ7T47K.js");
     for (const candidate of [port, ...fallbackCdpPorts()]) {
       try {
         const windows = await resetZCode(candidate, { disable: true });

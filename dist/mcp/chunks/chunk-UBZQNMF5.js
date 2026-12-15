@@ -497,9 +497,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
       (document.head || document.documentElement).appendChild(el);
     }
     // The canvas paints the same picture as the native video and sits ON TOP
-    // of it (hiding a playing <video> can stall its frame sink). The layer's
-    // own CSS filter/transform must be neutralised only while the canvas is
-    // live; before that the browser keeps the native blurred picture.
+    // of it (hiding a playing <video> can stall its frame sink).
     el.textContent = '#' + CANVAS_ID + '{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;}' +
       '#' + MARKER + '-wallpaper.' + CLASS_ON + '{filter:none !important;transform:none !important;}';
   }
@@ -2653,8 +2651,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM, snapshotMode)}
     var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
       && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
-    // Video -> video switch: restore the native display first (the old element
-    // keeps playing under the CSS blur) so no stale GL generation paints the
+    // Video -> video switch: restore the native display first so no stale GL generation paints the
     // transition. The new element clears the hold when it is bound.
     if (VIDEO_SRC && oldVid && !reuseVid) zbRenderPrepareSwitch();
     var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;

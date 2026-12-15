@@ -178,6 +178,19 @@ const lastPush = calls.filter((c) => c.method === "POST" && c.body?.wallpaperRen
 check("custom push carries preset=custom", lastPush?.body?.wallpaperRender?.preset === "custom", JSON.stringify(lastPush?.body?.wallpaperRender));
 
 // --- live blur preview must not double-blur --------------------------------
+glState.active = false;
+input("zb-blur").value = "12";
+fire(input("zb-blur"), "input");
+check("static preview applies the CSS blur and upscale", layer.style.filter === "blur(12px)" && layer.style.transform === "scale(1.04)");
+const video = doc.createElement("video");
+video.id = "zcode-beautify-video";
+layer.appendChild(video);
+input("zb-blur").value = "18";
+fire(input("zb-blur"), "input");
+check("native video preview clears the CSS blur and upscale", layer.style.filter === "none" && layer.style.transform === "none");
+await sleep(350);
+check("native video still saves the chosen radius", calls.some(call => call.method === "POST" && call.body?.blur === 18));
+
 glState.active = true;
 glState.manualNative = false;
 input("zb-blur").value = "24";

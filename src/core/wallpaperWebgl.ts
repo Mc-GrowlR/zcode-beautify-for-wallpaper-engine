@@ -5,9 +5,8 @@
  * by the bootstrap (one decoder, one playback clock, one volume) and only
  * paints its frames into a canvas that sits inside the wallpaper layer, above
  * the native video and below the dim ::after mask. Until the first successful
- * draw the canvas stays display:none and the native layer keeps its CSS
- * blur/scale; only then does the layer switch to the canvas (class
- * `<marker>-gl-on`) with the CSS filter/transform neutralised.
+ * draw the canvas stays display:none and the native video plays unfiltered.
+ * Only then does the layer switch to the canvas (class `<marker>-gl-on`).
  *
  * Pipeline (per §3 of the task):
  *   pass 0  cover-crop + downsample video -> texture A (or straight to the
@@ -182,9 +181,7 @@ export function buildWallpaperRenderEngine(marker = "zcode-beautify"): string {
       (document.head || document.documentElement).appendChild(el);
     }
     // The canvas paints the same picture as the native video and sits ON TOP
-    // of it (hiding a playing <video> can stall its frame sink). The layer's
-    // own CSS filter/transform must be neutralised only while the canvas is
-    // live; before that the browser keeps the native blurred picture.
+    // of it (hiding a playing <video> can stall its frame sink).
     el.textContent = '#' + CANVAS_ID + '{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;}' +
       '#' + MARKER + '-wallpaper.' + CLASS_ON + '{filter:none !important;transform:none !important;}';
   }

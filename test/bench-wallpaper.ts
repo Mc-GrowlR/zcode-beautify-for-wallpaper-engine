@@ -739,6 +739,9 @@ async function main(): Promise<number> {
         undefined,
         "",
       );
+      if (g.id === "B" && g.blur > 0) {
+        payload.css += `\n#zcode-beautify-wallpaper { filter: blur(${g.blur}px); transform: scale(1.04); }`;
+      }
       if (g.kind === "webgl") {
         // Test entry only: direct pass (blur 0) is not reachable from the
         // production policy, but the engine itself supports it for group C.

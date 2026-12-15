@@ -24,15 +24,26 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- part A: emitted CSS no longer builds a filter layer at blur 0 -----------
 {
+  const layerCss = (css: string) => css.match(/#zcode-beautify-wallpaper \{([\s\S]*?)\}/)?.[1] ?? "";
   const css0 = buildPayload({ ...DEFAULT_CONFIG, port: 9222, blur: 0 }).css;
-  const block = css0.match(/#zcode-beautify-wallpaper \{([\s\S]*?)\}/)?.[1] ?? "";
+  const block = layerCss(css0);
   check("blur 0 emits filter: none (no offscreen filter pass)", /filter:\s*none/.test(block), block.replace(/\s+/g, " ").slice(0, 80));
   check("blur 0 never emits blur(0px)", !css0.includes("blur(0px)"));
   check("blur 0 emits transform: none", /transform:\s*none/.test(block));
 
-  const css8 = buildPayload({ ...DEFAULT_CONFIG, port: 9222, blur: 8 }).css;
+  const image = { ...DEFAULT_CONFIG, port: 9222, blur: 8, dim: 25 };
+  const css8 = layerCss(buildPayload(image).css);
   check("blur 8 keeps the real filter", css8.includes("filter: blur(8px)"));
   check("blur 8 keeps the 1.04 upscale", css8.includes("transform: scale(1.04)"));
+
+  const video = { ...image, sceneVideoUrl: "http://127.0.0.1:9223/media/scene/test.mp4" };
+  const payload = buildPayload(video);
+  check("native video skips the full-screen filter and upscale", !!payload.videoSrc && layerCss(payload.css) === block);
+  check("video keeps the dim scrim", payload.css.includes("#zcode-beautify-wallpaper::after") && payload.css.includes("var(--zcode-beautify-dim, 0.25)"));
+  const hidden = buildPayload({ ...video, wallpaperVisible: false });
+  check("hidden video preserves the image blur", !hidden.videoSrc && layerCss(hidden.css) === css8);
+  const gl = buildPayload({ ...video, wallpaperRender: { engine: "webgl2" } });
+  check("WebGL2 keeps its radius without a CSS filter on native fallback", gl.wallpaperRender?.allow === true && gl.wallpaperRender.blurPx === 8 && layerCss(gl.css) === block);
 }
 
 // --- part B: lifecycle behaviour in jsdom ------------------------------------

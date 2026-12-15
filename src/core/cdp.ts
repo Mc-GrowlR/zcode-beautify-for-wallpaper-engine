@@ -832,8 +832,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM, snapshotMode)}
     var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
       && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
-    // Video -> video switch: restore the native display first (the old element
-    // keeps playing under the CSS blur) so no stale GL generation paints the
+    // Video -> video switch: restore the native display first so no stale GL generation paints the
     // transition. The new element clears the hold when it is bound.
     if (VIDEO_SRC && oldVid && !reuseVid) zbRenderPrepareSwitch();
     var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;

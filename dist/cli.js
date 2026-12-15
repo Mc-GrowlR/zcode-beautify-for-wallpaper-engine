@@ -1528,9 +1528,7 @@ function buildWallpaperRenderEngine(marker = "zcode-beautify") {
       (document.head || document.documentElement).appendChild(el);
     }
     // The canvas paints the same picture as the native video and sits ON TOP
-    // of it (hiding a playing <video> can stall its frame sink). The layer's
-    // own CSS filter/transform must be neutralised only while the canvas is
-    // live; before that the browser keeps the native blurred picture.
+    // of it (hiding a playing <video> can stall its frame sink).
     el.textContent = '#' + CANVAS_ID + '{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;}' +
       '#' + MARKER + '-wallpaper.' + CLASS_ON + '{filter:none !important;transform:none !important;}';
   }
@@ -4133,8 +4131,7 @@ ${buildPrismEngineScript(payload.prism ?? DEFAULT_PRISM, snapshotMode)}
     var reuseVid = Boolean(VIDEO_SRC && oldVid && !oldVid.dataset.zbRetired
       && oldVid.getAttribute('src') === VIDEO_SRC);
     var oldImg = wp.style.backgroundImage && wp.style.backgroundImage !== 'none';
-    // Video -> video switch: restore the native display first (the old element
-    // keeps playing under the CSS blur) so no stale GL generation paints the
+    // Video -> video switch: restore the native display first so no stale GL generation paints the
     // transition. The new element clears the hold when it is bound.
     if (VIDEO_SRC && oldVid && !reuseVid) zbRenderPrepareSwitch();
     var animate = Boolean((oldVid || oldImg) && TRANSITION !== 'none') && !reuseVid;
@@ -117905,7 +117902,9 @@ function buildPayload(config, assets, mediaToken2 = "") {
   }
   const prism = app.tokens === "wb" ? normalizePrism(void 0) : normalizePrism(config.prism);
   const prismOn = prism.enabled;
-  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (config.sceneVideoUrl || assets || config.wallpaperPath && fs5.existsSync(config.wallpaperPath)));
+  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "") ? path4.join(dataDir(), "scenes", config.sceneHash) : void 0;
+  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? sceneDir ? codexFileUrl(path4.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl) : void 0;
+  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (videoSrc || assets || config.wallpaperPath && fs5.existsSync(config.wallpaperPath)));
   const resolved = config.fit === "smart" ? assets?.focus.fit ?? "cover" : config.fit === "contain" ? "contain" : "cover";
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
@@ -117930,7 +117929,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  ${!videoSrc && config.blur > 0 ? `filter: blur(${config.blur}px);
   transform: scale(1.04);` : `filter: none;
   transform: none;`}
 }
@@ -118012,7 +118011,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
     parts.push(app.id === "codex" ? palette2.replaceAll("html:not(.dark):not(.theme-zai-dark)", "html:not(.dark):not([data-theme=dark])").replaceAll("html.dark,html.theme-zai-dark", "html.dark,html[data-theme=dark]") + codexPrismBridge(hasWallpaperLayer) : palette2);
   }
   let wallpaperDataUri;
-  if (!config.sceneVideoUrl && config.wallpaperVisible) {
+  if (!videoSrc && config.wallpaperVisible) {
     if (app.id === "codex" && assets?.dataUri && config.mediaType !== "video") {
       wallpaperDataUri = assets.dataUri;
     } else if (config.wallpaperPath && isLibraryWallpaperPath(config.wallpaperPath)) {
@@ -118021,8 +118020,6 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
       wallpaperDataUri = assets?.dataUri;
     }
   }
-  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "") ? path4.join(dataDir(), "scenes", config.sceneHash) : void 0;
-  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? sceneDir ? codexFileUrl(path4.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl) : void 0;
   const posterSrc = videoSrc && config.sceneHash ? sceneDir ? codexFileUrl(path4.join(sceneDir, "poster.jpg")) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`) : void 0;
   const effectsCfg = normalizeWallpaperEffects(config.wallpaperEffects);
   const renderCfg = normalizeWallpaperRender(config.wallpaperRender);
@@ -120943,7 +120940,7 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
     '      <div class="zb-collapse-wrap"><div class="zb-collapse-inner">' +
     '      <div class="zb-card">' +
     '      <h3 class="zb-sub-title zb-card-heading">\u58C1\u7EB8\u753B\u9762</h3>' +
-    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">\u80CC\u666F\u6A21\u7CCA</label><span class="zb-set-sub">\u67D4\u5316\u58C1\u7EB8\u7EC6\u8282</span></div>' +
+    '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-blur" class="zb-set-name">\u80CC\u666F\u6A21\u7CCA</label><span class="zb-set-sub">\u539F\u751F\u64AD\u653E\u89C6\u9891\u65F6\u4E0D\u6A21\u7CCA</span></div>' +
     '        <input type="range" id="zb-blur" min="0" max="30" step="1" value="0"><span class="zb-val"><span id="zb-blur-val">0</span>px</span></div>' +
     '      <div class="zb-set zb-slide"><div class="zb-set-main"><label for="zb-dim" class="zb-set-name">\u80CC\u666F\u538B\u6697</label><span class="zb-set-sub">\u6570\u503C\u8D8A\u9AD8\uFF0C\u58C1\u7EB8\u8D8A\u6697</span></div>' +
     '        <input type="range" id="zb-dim" min="0" max="80" step="1" value="0"><span class="zb-val"><span id="zb-dim-val">0</span>%</span></div>' +
@@ -121761,8 +121758,9 @@ function buildPanelScript(apiPort, apiToken = "", startupClean = true, opts = {}
         } catch (e) {}
       }
     } else {
-      w.style.filter = b > 0 ? 'blur(' + b + 'px)' : 'none';
-      w.style.transform = b > 0 ? 'scale(1.04)' : 'none';
+      var blurImage = b > 0 && !w.querySelector('video:not([data-zb-retired])');
+      w.style.filter = blurImage ? 'blur(' + b + 'px)' : 'none';
+      w.style.transform = blurImage ? 'scale(1.04)' : 'none';
     }
     document.documentElement.style.setProperty('--zcode-beautify-dim', String(d / 100));
     // \u4FA7\u8FB9\u680F\u538B\u6697: the scrim rule only exists server-side once the value > 0,

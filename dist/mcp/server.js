@@ -9,7 +9,7 @@ import {
 } from "./chunks/chunk-GZ34K2E2.js";
 import {
   spawnServeDetached
-} from "./chunks/chunk-IH5YJXXP.js";
+} from "./chunks/chunk-JW2Z66ZQ.js";
 import {
   detectWallpaperType
 } from "./chunks/chunk-GGDNSB2C.js";
@@ -37098,7 +37098,7 @@ var absoluteExisting = (p) => {
     throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728: ${p}`);
   return p;
 };
-var loadSession = () => import("./chunks/session-2ARAORGV.js");
+var loadSession = () => import("./chunks/session-4TC5MM4R.js");
 function cliJsPath() {
   const serverFile = path3.resolve(process.argv[1] ?? "");
   const cliJs = path3.join(path3.dirname(serverFile), "..", "cli.js");
@@ -37598,7 +37598,7 @@ server.registerTool("enable_experimental", {
   inputSchema: {}
 }, async () => {
   try {
-    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-5O3PVR54.js");
+    const { enableExperimental, spawnServeDetached: spawnServeDetached2 } = await import("./chunks/experimental-ECX7HKSM.js");
     const r = await enableExperimental();
     const cliJs = cliJsPath();
     if (cliJs)
@@ -37630,7 +37630,7 @@ server.registerTool("disable_experimental", {
 }, async ({ clean_launchers }) => {
   try {
     const cleanLaunchers = clean_launchers ?? true;
-    const { disableExperimental } = await import("./chunks/experimental-5O3PVR54.js");
+    const { disableExperimental } = await import("./chunks/experimental-ECX7HKSM.js");
     const r = await disableExperimental({ cleanLaunchers });
     const lines = [];
     if (r.teardown.via === "service") {

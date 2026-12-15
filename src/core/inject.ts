@@ -723,10 +723,15 @@ export function buildPayload(config: BeautifyConfig, assets?: WallpaperAssets, m
   // inject Prism rules into a DOM that does not have those components.
   const prism = app.tokens === "wb" ? normalizePrism(undefined) : normalizePrism(config.prism);
   const prismOn = prism.enabled;
+  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "")
+    ? path.join(dataDir(), "scenes", config.sceneHash!) : undefined;
+  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl
+    ? sceneDir ? codexFileUrl(path.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl)
+    : undefined;
   // Whether a wallpaper layer will actually paint behind the UI decides the
   // Prism surface alphas: with no wallpaper the palette must stay opaque.
   const hasWallpaperLayer = Boolean(
-    config.wallpaperVisible && (config.sceneVideoUrl || assets || (config.wallpaperPath && fs.existsSync(config.wallpaperPath)))
+    config.wallpaperVisible && (videoSrc || assets || (config.wallpaperPath && fs.existsSync(config.wallpaperPath)))
   );
 
   // "smart" resolves to the analyzed suggestion at build time, so the injected
@@ -758,10 +763,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0
-    // `filter: blur(0px)` is NOT free: any filter forces the wallpaper layer
-    // (and a <video> inside it) through an offscreen filter pass every frame.
-    // With blur off, `none` lets the video composite directly.
+  ${!videoSrc && config.blur > 0
     ? `filter: blur(${config.blur}px);\n  transform: scale(1.04);`
     : `filter: none;\n  transform: none;`}
 }
@@ -903,7 +905,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
   // in the renderer, while the browser caches by URL — switching is far
   // faster. Wallpapers outside the data dir keep the inline fallback.
   let wallpaperDataUri: string | undefined;
-  if (!config.sceneVideoUrl && config.wallpaperVisible) {
+  if (!videoSrc && config.wallpaperVisible) {
     if (app.id === "codex" && assets?.dataUri && config.mediaType !== "video") {
       wallpaperDataUri = assets.dataUri;
     } else if (config.wallpaperPath && isLibraryWallpaperPath(config.wallpaperPath)) {
@@ -912,11 +914,6 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
       wallpaperDataUri = assets?.dataUri;
     }
   }
-  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "")
-    ? path.join(dataDir(), "scenes", config.sceneHash!) : undefined;
-  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl
-    ? sceneDir ? codexFileUrl(path.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl)
-    : undefined;
   // Cached poster next to the loop (serve /media/poster/<hash>.jpg): the
   // bootstrap uses it as the source-failure fallback picture.
   const posterSrc = videoSrc && config.sceneHash

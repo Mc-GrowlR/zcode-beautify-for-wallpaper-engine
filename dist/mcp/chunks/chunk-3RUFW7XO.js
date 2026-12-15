@@ -14,7 +14,7 @@ import {
   pickRendererTargets,
   resolveWallpaperEffects,
   resolveWallpaperRender
-} from "./chunk-5D7MQUQW.js";
+} from "./chunk-UBZQNMF5.js";
 import {
   buildPrismCss,
   normalizePrism
@@ -103373,7 +103373,9 @@ function buildPayload(config, assets, mediaToken = "") {
   }
   const prism = app.tokens === "wb" ? normalizePrism(void 0) : normalizePrism(config.prism);
   const prismOn = prism.enabled;
-  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (config.sceneVideoUrl || assets || config.wallpaperPath && fs2.existsSync(config.wallpaperPath)));
+  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "") ? path2.join(dataDir(), "scenes", config.sceneHash) : void 0;
+  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? sceneDir ? codexFileUrl(path2.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl) : void 0;
+  const hasWallpaperLayer = Boolean(config.wallpaperVisible && (videoSrc || assets || config.wallpaperPath && fs2.existsSync(config.wallpaperPath)));
   const resolved = config.fit === "smart" ? assets?.focus.fit ?? "cover" : config.fit === "contain" ? "contain" : "cover";
   const focusX = config.fit === "smart" ? assets?.focus.x ?? 0.5 : 0.5;
   const focusY = config.fit === "smart" ? assets?.focus.y ?? 0.5 : 0.5;
@@ -103398,7 +103400,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
   background-position: ${resolved === "contain" ? "center" : position};
   background-repeat: no-repeat;
   pointer-events: none;
-  ${config.blur > 0 ? `filter: blur(${config.blur}px);
+  ${!videoSrc && config.blur > 0 ? `filter: blur(${config.blur}px);
   transform: scale(1.04);` : `filter: none;
   transform: none;`}
 }
@@ -103480,7 +103482,7 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
     parts.push(app.id === "codex" ? palette2.replaceAll("html:not(.dark):not(.theme-zai-dark)", "html:not(.dark):not([data-theme=dark])").replaceAll("html.dark,html.theme-zai-dark", "html.dark,html[data-theme=dark]") + codexPrismBridge(hasWallpaperLayer) : palette2);
   }
   let wallpaperDataUri;
-  if (!config.sceneVideoUrl && config.wallpaperVisible) {
+  if (!videoSrc && config.wallpaperVisible) {
     if (app.id === "codex" && assets?.dataUri && config.mediaType !== "video") {
       wallpaperDataUri = assets.dataUri;
     } else if (config.wallpaperPath && isLibraryWallpaperPath(config.wallpaperPath)) {
@@ -103489,8 +103491,6 @@ ${app.id === "codex" && !hasWallpaperLayer ? "" : rootSelector + " { background:
       wallpaperDataUri = assets?.dataUri;
     }
   }
-  const sceneDir = app.id === "codex" && /^[a-f0-9]{8,64}$/.test(config.sceneHash ?? "") ? path2.join(dataDir(), "scenes", config.sceneHash) : void 0;
-  const videoSrc = config.wallpaperVisible && config.sceneVideoUrl ? sceneDir ? codexFileUrl(path2.join(sceneDir, "loop.mp4")) : tok(config.sceneVideoUrl) : void 0;
   const posterSrc = videoSrc && config.sceneHash ? sceneDir ? codexFileUrl(path2.join(sceneDir, "poster.jpg")) : tok(`http://127.0.0.1:${config.apiPort ?? target().apiPort}/media/poster/${config.sceneHash}.jpg`) : void 0;
   const effectsCfg = normalizeWallpaperEffects(config.wallpaperEffects);
   const renderCfg = normalizeWallpaperRender(config.wallpaperRender);
